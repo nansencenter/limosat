@@ -106,8 +106,8 @@ def test_default_publishes_the_whole_tree_with_source_point_index(tmp_path):
         assert manifest["chain_rule"]["rule"] == "none" and ds.chain_rule.startswith("none")
         # ordered by start time: 2 (-3 h), 5 (0 h), 8 (2 h), 9 (5 h)
         assert list(ds["time_start"][:]) == [(T0 + timedelta(hours=h)).timestamp() for h in (-3, 0, 2, 5)]
-        # the identifier is the composition's, without the trj_ prefix: the same in every file of the composition
-        assert ids_of(ds) == [f"{n:016x}abcd" for n in (2, 5, 8, 9)]
+        # the identifier is the composition's own: the same in every file of the composition
+        assert ids_of(ds) == [tid(n) for n in (2, 5, 8, 9)]
         assert list(ds["point_index"][:]) == [0, 1, 0, 1, 2, 3, 4, 0, 1, 0, 1, 2]
         # trajectory 5: R (0 h), a1 (2 h), a2 (5 h), a3 (8 h), b1 (30 h); b1 starts at R, not at the previous row a3
         assert list(ds["source_point_index"][:]) == [-1, 0, -1, 0, 1, 2, 0, -1, 0, -1, 0, 1]
@@ -273,7 +273,7 @@ def test_windows_publish_every_link_once_and_each_file_is_complete(tmp_path):
     _, a = read(out_a)
     _, b = read(out_b)
     try:
-        assert ids_of(a) == [f"{n:016x}abcd" for n in (2, 5, 8)] and ids_of(b) == [f"{n:016x}abcd" for n in (5, 9)]
+        assert ids_of(a) == [tid(n) for n in (2, 5, 8)] and ids_of(b) == [tid(n) for n in (5, 9)]
         # file B: trajectory 5 starts with R (0 h) and a2 (5 h), carried in; its links to a3 (from a2) and b1 (from R) follow
         assert list(b["rowsize"][:]) == [4, 3] and b.carried_in_observations == 3
         assert list(b["point_index"][:][:4]) == [0, 1, 2, 3]

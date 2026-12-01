@@ -25,7 +25,7 @@ reducing every trajectory to one chain helps downstream users is still open; ``-
 path from the first observation to the trajectory's latest (most links) one instead (``select_chain``), so that every displacement
 starts at the previous row, and drops about 19% of the links of a month, which is counted in the manifest.
 
-A trajectory is identified by the composition's own id (20 hexadecimal digits, a character array), so it keeps its identifier in every
+A trajectory is identified by the composition's own id (``trj_`` plus 20 hexadecimal digits, a character array), so it keeps its identifier in every
 file. With ``--window-start/--window-end`` a file holds the displacements that end in the window (one file per year, no overlap);
 a displacement that starts before the window has its source observation carried in as a row without displacement, so every file is
 complete in itself and can be built alone.
@@ -89,7 +89,7 @@ class Column:
 
 COLUMNS = (
     Column("trajectory_id", "char(20)", False, "",
-           "Trajectory identifier: 20 hexadecimal digits derived from the scene and position where the trajectory was seeded. The same "
+           "Trajectory identifier, the composition's own: trj_ and 20 hexadecimal digits derived from the scene and position where the trajectory was seeded. The same "
            "trajectory has the same identifier in every file and release of the same composition, so files of consecutive periods are "
            "joined on it. A trajectory is the track of one feature through Sentinel-1 scenes."),
     Column("point_index", "int32", False, "",
@@ -137,7 +137,8 @@ FORMAT = "NetCDF-4 (HDF5), CF-1.8 trajectory featureType, contiguous ragged arra
 CHUNK = 65_536
 COMPRESSION_LEVEL = 4
 TIME_UNITS = "seconds since 1970-01-01 00:00:00"
-ID_LENGTH = 20                     # hexadecimal digits of a trajectory id (the composition's id without its trj_ prefix)
+ID_PREFIX = b"trj_"
+ID_LENGTH = 24                     # characters of a trajectory id: trj_ and 20 hexadecimal digits, as the composition writes it
 BATCH_ROWS = 1_000_000
 BUCKET_OBSERVATIONS = 20_000_000
 DEFAULT_METADATA: dict[str, Any] = {
@@ -604,13 +605,14 @@ def spill_source(extensions: Path, index: Index, directory: Path, bucket_observa
 
 
 def _hex_ids(keys: np.ndarray, tails: np.ndarray) -> np.ndarray:
-    """The 20 hexadecimal digits of every trajectory id as a (n, 20) array of single characters."""
+    """The trajectory ids (trj_ and 20 hexadecimal digits) as a (n, 24) array of single characters."""
     digits = np.frombuffer(b"0123456789abcdef", dtype=np.uint8)
     out = np.empty((len(keys), ID_LENGTH), dtype=np.uint8)
+    out[:, :4] = np.frombuffer(ID_PREFIX, dtype=np.uint8)
     for j in range(16):
-        out[:, j] = digits[(keys >> np.uint64(60 - 4 * j)) & np.uint64(15)]
+        out[:, 4 + j] = digits[(keys >> np.uint64(60 - 4 * j)) & np.uint64(15)]
     for j in range(4):
-        out[:, 16 + j] = digits[(tails.astype(np.uint64) >> np.uint64(12 - 4 * j)) & np.uint64(15)]
+        out[:, 20 + j] = digits[(tails.astype(np.uint64) >> np.uint64(12 - 4 * j)) & np.uint64(15)]
     return out.view("S1")
 
 
@@ -999,8 +1001,9 @@ def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch
         d.set_auto_chartostring(False)
         ids = np.ascontiguousarray(d["trajectory_id"][:]).view(f"S{ID_LENGTH}").ravel()
         if ids.dtype.itemsize != ID_LENGTH or len(np.unique(ids)) != ntraj \
-                or (_HEX[np.frombuffer(ids.tobytes(), dtype=np.uint8)] == 255).any():
-            raise ValueError(f"{output.name}: trajectory ids are not {ntraj} distinct strings of {ID_LENGTH} hexadecimal digits")
+                or (np.frombuffer(ids.tobytes(), dtype=np.uint8).reshape(-1, ID_LENGTH)[:, :4] != np.frombuffer(ID_PREFIX, dtype=np.uint8)).any() \
+                or (_HEX[np.frombuffer(ids.tobytes(), dtype=np.uint8).reshape(-1, ID_LENGTH)[:, 4:]] == 255).any():
+            raise ValueError(f"{output.name}: trajectory ids are not {ntraj} distinct strings of trj_ and 20 hexadecimal digits")
         offset = np.r_[0, np.cumsum(rowsize)]
         pidx = d["point_index"][:]
         if np.any(pidx != np.arange(n) - np.repeat(offset[:-1], rowsize)):
@@ -1076,8 +1079,8 @@ def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch
         lead = lead[np.unique(np.c_[traj_of[lead], src["start"][lead]], axis=0, return_index=True)[1]]
         lead = lead[np.lexsort((src["start"][lead], traj_of[lead]))]
         n_lead = np.bincount(traj_of[lead], minlength=len(starts))
-        # file trajectory of every sampled source trajectory, by its identifier (the source's without the trj_ prefix)
-        wanted_ids = np.array([text[4:].encode("ascii") for text in table["trajectory_id"].take(pa.array(starts)).to_pylist()], dtype=f"S{ID_LENGTH}")
+        # file trajectory of every sampled source trajectory, by its identifier
+        wanted_ids = np.array([text.encode("ascii") for text in table["trajectory_id"].take(pa.array(starts)).to_pylist()], dtype=f"S{ID_LENGTH}")
         sorted_ids = np.argsort(ids)
         found = np.minimum(np.searchsorted(ids[sorted_ids], wanted_ids), ntraj - 1)
         mapped = sorted_ids[found]

@@ -61,7 +61,7 @@ A file is a CF *trajectory* featureType in the contiguous ragged array represent
   each trajectory, so trajectory *i* is `obs[offset[i] : offset[i] + rowsize[i]]` of every `obs` variable;
 - trajectories are ordered by start time (`time_start`, ascending, ties by an internal id) and the observations of a trajectory in time
   order (`point_index`, 0 at the first observation), so a date window reads as a few contiguous runs and one trajectory is a slice;
-- `trajectory_id` (`cf_role`; 20 hexadecimal digits as a character array, see below), `time_start`, `time_end` on the trajectory dimension;
+- `trajectory_id` (`cf_role`; the composition's `trj_` and 20 hexadecimal digits as a character array, see below), `time_start`, `time_end` on the trajectory dimension;
 - on the observation dimension: `time` (float64 seconds since 1970-01-01), `lat`/`lon` (WGS 84, computed from the positions),
   `x_m`/`y_m` (EPSG:3413 metres, grid mapping `crs`), `point_index`, `source_point_index`, `dx_m`, `dy_m`, `speed_m_per_day`,
   `selected_matches`, `support_radius_m`, `maximum_residual_m`, `quality_flags` (`flag_masks`/`flag_meanings`), `scene_index`;
@@ -76,8 +76,8 @@ policy, counts).
 
 ### Trajectory identifiers
 
-The identifier is the composition's own: a hash of the scene and the millimetre-rounded position where the trajectory was seeded (20
-hexadecimal digits, 80 bits; the composition writes them with a `trj_` prefix, which the release leaves out). It depends on nothing
+The identifier is the composition's own, unchanged (for example `trj_4b14cc53262b668578ef`): `trj_` and a hash of the scene and the
+millimetre-rounded position where the trajectory was seeded (20 hexadecimal digits, 80 bits). It depends on nothing
 else, so a trajectory has the same identifier in every file of the same composition and files of consecutive windows are joined on it
 without any lookup table. The chance that two of 160 million trajectories share an identifier is about 1 in 100 million; the build
 refuses a file in which two identifiers share their first 16 digits but not the rest. It is stored as a character array, which every NetCDF tool reads (string variables fail the CF checker).
