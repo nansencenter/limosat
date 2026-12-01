@@ -469,7 +469,7 @@ def compose_batches(
                 occupancy,
                 trajectory_config.new_point_exclusion_radius_m,
             ):
-                identity = stable_trajectory_id(image.image_id, xy)
+                identity = trajectory_id(image.image_id, xy)
                 if identity in identities:
                     continue
                 identities.add(identity)
@@ -587,11 +587,13 @@ def _index_clusters(count: int, pairs: np.ndarray) -> tuple[tuple[int, ...], ...
     )
 
 
-def stable_trajectory_id(seed_image_id: str, xy_m: np.ndarray) -> str:
-    """Derive a global identity from seed image and millimetre-rounded position."""
+def trajectory_id(seed_image_id: str, xy_m: np.ndarray) -> str:
+    """The identifier of a trajectory: 20 hexadecimal digits (80 bits) of a hash of its seed image and millimetre-rounded position.
+
+    It depends on nothing else (no counters), so the same seed has the same identifier in every run and every published file."""
     xy = np.asarray(xy_m, dtype=np.float64)
     encoded = f"{seed_image_id}|{xy[0]:.3f}|{xy[1]:.3f}".encode("utf-8")
-    return "trj_" + hashlib.sha256(encoded).hexdigest()[:20]
+    return hashlib.sha256(encoded).hexdigest()[:20]
 
 
 def _supported_continuations(
