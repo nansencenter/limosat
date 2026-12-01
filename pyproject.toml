@@ -17,6 +17,7 @@ dependencies = [
   "kornia",
   "numpy",
   "opencv-python",
+  "pyarrow",
   "pyproj",
   "PyYAML",
   "rasterio",
@@ -27,7 +28,6 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest"]
-parquet = ["pyarrow"]
 
 [project.scripts]
 limosat = "limosat.cli:main"

@@ -5,6 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
+import pyarrow.parquet as pq
 import pytest
 import rasterio
 from rasterio.transform import from_origin
@@ -180,7 +181,6 @@ def test_trajectory_batches_expose_direct_extensions_without_a_second_scan():
 
 
 def test_compose_uses_pair_products_without_creating_sqlite(tmp_path):
-    pq = pytest.importorskip("pyarrow.parquet")
     source = tmp_path / "a.tif"
     target = tmp_path / "b.tif"
     for path in (source, target):
