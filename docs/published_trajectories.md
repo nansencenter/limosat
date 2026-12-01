@@ -13,8 +13,8 @@ bookkeeping, rejected extensions, created-only and dormant points and local path
 
 ## Build and validate
 
-Use an environment with PyArrow, netCDF4 and pyproj (`pip install "limosat[publish]"`, or the conda environment of
-`environment.yaml`):
+Use an environment with netCDF4 (`pip install "limosat[publish]"`, or the conda environment of `environment.yaml`; PyArrow and pyproj
+are core dependencies):
 
 ```bash
 python -m limosat.publish build \

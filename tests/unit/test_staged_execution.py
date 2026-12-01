@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
+import pyarrow.parquet as pq
 import rasterio
 from rasterio.transform import from_origin
 import pytest
@@ -215,7 +216,6 @@ def test_run_bound_schema_2_products_are_refused(tmp_path):
 
 
 def _rows(path):
-    pq = pytest.importorskip("pyarrow.parquet")
     return pq.read_table(path).to_pylist()
 
 

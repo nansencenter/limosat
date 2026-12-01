@@ -2,12 +2,11 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
-pa = pytest.importorskip("pyarrow")
-pq = pytest.importorskip("pyarrow.parquet")
-netCDF4 = pytest.importorskip("netCDF4")
-pytest.importorskip("pyproj")
+netCDF4 = pytest.importorskip("netCDF4")   # the optional publish extra
 
 from limosat import publish  # noqa: E402
 

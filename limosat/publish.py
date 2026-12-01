@@ -59,6 +59,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 SCHEMA_VERSION = "1.0.0"
 CRS = "EPSG:3413"
@@ -163,18 +165,6 @@ for _i, _c in enumerate(b"ABCDEF"):
     _HEX[_c] = 10 + _i
 
 
-def _pyarrow():
-    try:
-        import pyarrow as pa
-        import pyarrow.compute as pc
-        import pyarrow.parquet as pq
-    except ImportError as error:  # pragma: no cover - dependent on environment
-        raise RuntimeError(
-            "Publishing requires PyArrow. Install it with `conda install -c conda-forge pyarrow` or `pip install pyarrow`."
-        ) from error
-    return pa, pc, pq
-
-
 def _netcdf4():
     try:
         import netCDF4
@@ -216,7 +206,6 @@ def _utc_text(value: datetime) -> str:
 
 def _epoch_ms_array(column) -> np.ndarray:
     """Epoch milliseconds of a timestamp column of any unit; fails rather than silently truncating."""
-    pa, _, _ = _pyarrow()
     if hasattr(column, "combine_chunks"):
         column = column.combine_chunks()
     return column.cast(pa.timestamp("ms", tz="UTC")).cast(pa.int64()).to_numpy()
@@ -259,7 +248,6 @@ class Source:
 
 def inspect_source(directory: Path, verify_checksum: bool = False) -> Source:
     """Check a primary composition folder: its extensions table, manifest and (optionally) the table's checksum."""
-    _, _, pq = _pyarrow()
     directory = Path(directory)
     extensions, manifest_path = directory / EXTENSIONS_FILE, directory / COMPOSITION_MANIFEST
     if not extensions.is_file() or not manifest_path.is_file():
@@ -286,7 +274,6 @@ def inspect_source(directory: Path, verify_checksum: bool = False) -> Source:
 
 def _id_keys(column) -> tuple[np.ndarray, np.ndarray]:
     """64-bit key (the first 16 hex digits) and 16-bit tail of ids of 20 hexadecimal digits."""
-    pa, _, _ = _pyarrow()
     column = _array(column)
     if column.null_count:
         raise ValueError("nulls in trajectory_id")
@@ -407,7 +394,6 @@ def index_source(extensions: Path, batch_rows: int = BATCH_ROWS, chain_rule: str
 
     A file holds the links that end in its window. Where a link starts before the window, its source observation is carried in
     as a row without displacement, so every file is complete in itself and every link is published once."""
-    pa, pc, pq = _pyarrow()
     keys_list, tails_list, start_list, end_list = [], [], [], []
     rejected = accepted_total = 0
     for batch in pq.ParquetFile(extensions).iter_batches(batch_size=batch_rows, columns=["trajectory_id", "start_time_utc", "end_time_utc", "accepted"]):
@@ -489,7 +475,6 @@ def _bucket_path(directory: Path, bucket: int) -> Path:
 def spill_source(extensions: Path, index: Index, directory: Path, bucket_observations: int = BUCKET_OBSERVATIONS,
                  batch_rows: int = BATCH_ROWS) -> Spill:
     """Pass 2: write every observation of every trajectory to the bucket file of its trajectory."""
-    pa, pc, pq = _pyarrow()
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     handles: dict[int, Any] = {}
@@ -973,7 +958,6 @@ def _same(a, b, what: str, name: str) -> None:
 def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch_rows: int = BATCH_ROWS) -> dict[str, Any]:
     """Check a published file against its manifest and, on a sample of trajectories, against the source extensions."""
     netCDF4 = _netcdf4()
-    pa, _, pq = _pyarrow()
     output_dir = Path(output_dir)
     manifest = json.loads((output_dir / "manifest.json").read_text())
     entry, = manifest["files"]
