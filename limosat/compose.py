@@ -11,6 +11,9 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, replace
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+
 from .catalog import load_catalogue
 from .config import RunConfig
 from .field import field_edge_with_fallback
@@ -29,14 +32,13 @@ TRAJECTORY_EXTENSION_SCHEMA_VERSION = 1
 TARGET_PIXEL_VALIDITY_POLICY = "same_pass_raster_bounds_and_band2_lt2"
 
 
-def compose_primary_parquet(
+def compose_primary(
     config: RunConfig,
     destination: str | Path,
     *,
     qc_config: ExtensionQCConfig | None = None,
 ) -> dict:
     """Write primary trajectory points and extensions without modifying SQLite."""
-    pa, pq = _pyarrow()
     output = Path(destination)
     output.mkdir(parents=True, exist_ok=True)
     points_path = output / "trajectory-points-v1.parquet"
@@ -473,15 +475,3 @@ def _file_record(path: Path) -> dict[str, str | int]:
         "size_bytes": path.stat().st_size,
         "sha256": file_sha256(path),
     }
-
-
-def _pyarrow():
-    try:
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-    except ImportError as error:  # pragma: no cover - environment dependent
-        raise RuntimeError(
-            "Parquet composition requires PyArrow; install the parquet optional "
-            "dependency in the CPU composition environment"
-        ) from error
-    return pa, pq

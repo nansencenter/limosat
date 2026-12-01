@@ -38,7 +38,7 @@ run python -m pip freeze --user > "$overlay.lock.txt"
 run python - <<'PY'
 import importlib, sys
 for name in ("torch", "numpy", "scipy", "cv2", "kornia", "einops", "yacs", "loguru", "pyproj", "yaml",
-             "rasterio", "shapely", "pyarrow"):
+             "rasterio", "shapely", "pyarrow", "netCDF4"):
     module = importlib.import_module(name)
     print(f"{name:10s} {getattr(module, '__version__', '?')}")
 print("python", sys.version.split()[0])

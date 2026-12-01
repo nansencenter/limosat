@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Sequence
 
 from .catalog import load_catalogue
-from .compose import compose_primary_parquet
+from .compose import compose_primary
 from .config import load_config
 from .pair_products import PairProductStore
 from .planning import run_plan, select_overlap_probe
@@ -33,12 +33,12 @@ def build_parser() -> argparse.ArgumentParser:
     pairs.add_argument("config", type=Path)
     pairs.add_argument("--batch-index", type=int, default=0)
     pairs.add_argument("--batch-count", type=int, default=1)
-    compose_parquet = commands.add_parser(
-        "compose-parquet",
-        help="compose primary trajectories directly from pair products to Parquet",
+    compose = commands.add_parser(
+        "compose",
+        help="compose primary trajectories from the pair products into Parquet tables",
     )
-    compose_parquet.add_argument("config", type=Path)
-    compose_parquet.add_argument("output_directory", type=Path)
+    compose.add_argument("config", type=Path)
+    compose.add_argument("output_directory", type=Path)
     status = commands.add_parser("status", help="show durable local run state")
     status.add_argument("config", type=Path)
     plan = commands.add_parser(
@@ -67,8 +67,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = RunStages(config).process_pairs(
             batch_index=arguments.batch_index, batch_count=arguments.batch_count
         )
-    elif arguments.command == "compose-parquet":
-        result = compose_primary_parquet(config, arguments.output_directory)
+    elif arguments.command == "compose":
+        result = compose_primary(config, arguments.output_directory)
     elif arguments.command == "status":
         result = RunStore(config, read_only=True).status()
         result["pair_products"] = PairProductStore(config).count()

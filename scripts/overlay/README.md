@@ -24,6 +24,10 @@ After the build:
 
 `submit_chain_olivia.sh` uses the v4 path by default. Set `OVERLAY=` to use another overlay.
 
+## Changing the requirements
+
+A changed `requirements.txt` needs a new overlay version, not a rebuild in place: build a new image (v5 after v4), commit its lock file, and check it against the stored pairs (next section) before `submit_chain_olivia.sh` uses it. `netCDF4` was added for `limosat.publish`; it does not touch matching, but the check is still required.
+
 ## Pair-store identity
 
 The matching fingerprint (`pair_identity.py`) covers the EfficientLoFTR source code and checkpoint, but not package versions. A new overlay must therefore reproduce stored pairs before it is used with an existing store. Rematch a sample of stored pairs into a scratch store and compare their content hashes.
