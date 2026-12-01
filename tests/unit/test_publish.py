@@ -16,7 +16,7 @@ SCENES = [f"S1A_EW_GRDM_1SDH_2020010{d % 10}T0000{d:02d}_2020010{d % 10}T0001{d:
 
 
 def tid(n: int) -> str:
-    return "trj_" + f"{n:016x}" + "abcd"
+    return f"{n:016x}abcd"
 
 
 def link(trajectory, source_scene, target_scene, source_hours, target_hours, x0, y0, x1, y1, *, accepted=True,
