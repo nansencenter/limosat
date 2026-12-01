@@ -32,7 +32,7 @@ planning counts. Earlier databases are rejected; there is no migration.
 
 ## Primary composition (Parquet, version 1)
 
-`compose-parquet` writes `trajectory-points-v1.parquet` (trajectory ID, image, UTC
+`compose` writes `trajectory-points-v1.parquet` (trajectory ID, image, UTC
 time, state `created` or `observed`, position basis `seed_grid` or
 `primary_pair_field`, x/y in EPSG:3413 metres, source pair, agreeing matches,
 support radius, maximum residual), `trajectory-extensions-qc-v1.parquet` (one row

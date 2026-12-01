@@ -1,6 +1,6 @@
 """Build the public LiMOSAT-EfficientLoFTR trajectory dataset (schema 1) as CF NetCDF4.
 
-The primary composition (``limosat compose-parquet``) writes trajectory points and measured trajectory extensions with their
+The primary composition (``limosat compose``) writes trajectory points and measured trajectory extensions with their
 quality-control status for our own analysis and checking. This module turns the extensions table into a format fit for public use
 and leaves out what an ordinary data user does not need: internal ids and pair identifiers, quality-control bookkeeping, rejected
 extensions, dormant and created-only points and local file paths. It never re-scores or alters an extension.

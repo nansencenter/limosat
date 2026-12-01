@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .catalog import ImageCatalogue, load_catalogue
-from .compose import compose_primary_parquet
+from .compose import compose_primary
 from .config import RunConfig
 from .efficientloftr import EfficientLoFTR
 from .pair_identity import write_scene_checksums
@@ -104,7 +104,7 @@ class RunStages:
 
     def compose(self, destination: str | Path | None = None) -> dict:
         """Compose primary trajectories from the pair products into Parquet."""
-        return compose_primary_parquet(
+        return compose_primary(
             self.config,
             destination or Path(self.config.output_directory) / "primary-composition",
         )

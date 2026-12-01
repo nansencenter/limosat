@@ -32,7 +32,7 @@ TRAJECTORY_EXTENSION_SCHEMA_VERSION = 1
 TARGET_PIXEL_VALIDITY_POLICY = "same_pass_raster_bounds_and_band2_lt2"
 
 
-def compose_primary_parquet(
+def compose_primary(
     config: RunConfig,
     destination: str | Path,
     *,

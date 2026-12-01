@@ -142,7 +142,7 @@ PY
     ;;
   primary-compose)
     run_json "$control/primary-compose.json" \
-      limosat compose-parquet "$LIMOSAT_CONFIG" "$outputs/primary-composition"
+      limosat compose "$LIMOSAT_CONFIG" "$outputs/primary-composition"
     echo "$(date -u +%FT%TZ) RUN COMPLETE: primary composed" >> "$ledger"
     ;;
   *)

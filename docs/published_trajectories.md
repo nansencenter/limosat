@@ -1,6 +1,6 @@
 # Published trajectory dataset (EfficientLoFTR)
 
-`limosat.publish` converts a primary composition (`limosat compose-parquet`, see `composition.md`) into the public
+`limosat.publish` converts a primary composition (`limosat compose`, see `composition.md`) into the public
 LiMOSAT-EfficientLoFTR trajectory dataset (schema 1): one CF-1.8 trajectory file in NetCDF4 for a window of the composition (the whole composition, for example January to April 2020, or
 one year of a longer one), with a `manifest.json`. The format deliberately follows the public release of the ORB pipeline
 (`limosat.publish` on the `olivia` branch, schema 2): the same dimensions, ordering, naming, compression, global attributes, manifest
