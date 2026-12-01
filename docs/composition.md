@@ -1,10 +1,15 @@
 # Primary composition
 
-`limosat compose-parquet CONFIG OUTPUT_DIRECTORY` reads the immutable pair products
+`limosat compose CONFIG OUTPUT_DIRECTORY` reads the immutable pair products
 of every primary pair in the plan and writes trajectory points and directly
 measured trajectory extensions to Parquet. It changes neither the run database nor
 the pair products, so composition can be repeated with other composition settings
 without rematching.
+
+The Parquet tables are the internal composition format: composition emits rows in time order, image by image, which an
+append-only columnar table holds well. The public release regroups them by trajectory into NetCDF (`limosat.publish`,
+`published_trajectories.md`). The points table is what the analyses read (it holds the created seeds as well as the observed
+positions); the extensions table is what the publisher reads.
 
 At each image (in UTC order) a trajectory continues from its most recent position
 through the incoming primary pair field that supports it best: the most recent

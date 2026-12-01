@@ -23,7 +23,7 @@ from limosat import (
     RunConfig,
     TrajectoryConfig,
 )
-from limosat.compose import compose_primary_parquet
+from limosat.compose import compose_primary
 from limosat.imagery import TargetPixelValidity
 from limosat.trajectory import _supported_continuations, iter_global_trajectory_batches
 
@@ -234,7 +234,7 @@ def test_compose_uses_pair_products_without_creating_sqlite(tmp_path):
     PairProductStore(config).save(pair, result)
 
     output = tmp_path / "parquet-output"
-    composed = compose_primary_parquet(config, output)
+    composed = compose_primary(config, output)
 
     assert not Path(config.database).exists()
     # The seed whose endpoint falls on invalid pixels leaves a gap; gaps are not stored.

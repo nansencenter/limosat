@@ -38,7 +38,8 @@ configuration; their checksums enter the matching fingerprint.
 3. **Composition** (`compose.py`, `trajectory.py`, `field.py`). Trajectories are
    chained through the primary pair fields in UTC order, with gap filling and
    shear point estimates; duplicate trajectories can optionally be merged.
-   Output is Parquet.
+   The output is a set of Parquet tables (the internal composition format); `limosat.publish`
+   turns them into the public NetCDF release.
 
 ## Run
 
@@ -46,7 +47,7 @@ Copy `config.defaults.yaml`, set the catalogue, output, model repository and
 checkpoint paths, then run everything on one machine:
 
 ```bash
-limosat run config.yaml      # = prepare, pairs, compose-parquet
+limosat run config.yaml      # = prepare, pairs, compose
 limosat status config.yaml
 ```
 
@@ -56,7 +57,7 @@ or the same stages separately, for example on a scheduler:
 limosat plan config.yaml                                     # counts only, no model
 limosat prepare config.yaml                                  # register catalogue and plan
 limosat pairs config.yaml --batch-index I --batch-count N    # one deterministic batch
-limosat compose-parquet config.yaml OUTPUT_DIRECTORY
+limosat compose config.yaml OUTPUT_DIRECTORY
 ```
 
 Pair workers write immutable NPZ data plus JSON completion markers and resume
