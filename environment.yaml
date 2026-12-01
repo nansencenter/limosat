@@ -14,6 +14,7 @@ dependencies:
   - kornia
   - pyyaml
   - pyarrow
+  - netcdf4
   - pytest
   - pip:
       - -e .
