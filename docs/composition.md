@@ -114,3 +114,23 @@ only to the speed gate.
 `trajectory-extensions-qc-v1.parquet` records accepted, review and rejected rows.
 The `accepted` column excludes only hard-speed failures. PySIDA and public
 exporters can select `accepted`, while validation can examine the review rows.
+
+## Decade composition (parked)
+
+Open, not started: composing a decade as one trajectory set, year by year.
+
+- **Identifiers are already global.** `stable_trajectory_id` hashes the seed image id and the millimetre-rounded seed position (no
+  counters), so any run gives a trajectory the same id.
+- **Composition has no carry-in.** `compose_batches` starts empty. A run begun on 1 January seeds every cell again with ids from that
+  day's scenes, so every trajectory alive on 31 December would break at the year boundary, and overlapping windows would not
+  reproduce the ids either. Publishing needs no carry-in: files hold the displacements that end in their window and carry in the
+  source observations (see `published_trajectories.md`).
+- **Route (a), one pass over the decade, split when publishing.** No new code. About 3 h per 4 months of sequential choice makes
+  roughly 90 h, without restart, and `identities`, `observations` and `merged` are never pruned (about 160 million trajectories;
+  tens of GB is a guess, unmeasured). The Slurm walltime limit was not checked.
+- **Route (b), checkpoint and resume at each year end (preferred).** Hand over the positions of the active trajectories on the
+  images that pending pairs still reference, the observation counts (merge survivors), the `merged` set and the 48 h history of young
+  trajectories. `identities` seems to guard only against duplicate seeds within one image (to be confirmed). Check: compose January to
+  April in one go, and as January to February plus March to April from a checkpoint, and compare the extension tables byte for byte.
+- Sentinel-1B ended in December 2021 (2022 to 2024 are Sentinel-1A only): expect well below the January to April density of about 35
+  million observations a month, so roughly 5 to 20 GB per yearly file.

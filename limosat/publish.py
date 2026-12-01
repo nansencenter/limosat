@@ -25,6 +25,11 @@ reducing every trajectory to one chain helps downstream users is still open; ``-
 path from the first observation to the trajectory's latest (most links) one instead (``select_chain``), so that every displacement
 starts at the previous row, and drops about 19% of the links of a month, which is counted in the manifest.
 
+A trajectory is identified by the composition's own id (20 hexadecimal digits, a character array), so it keeps its identifier in every
+file. With ``--window-start/--window-end`` a file holds the displacements that end in the window (one file per year, no overlap);
+a displacement that starts before the window has its source observation carried in as a row without displacement, so every file is
+complete in itself and can be built alone.
+
 No value is rounded or packed: positions, times and displacements are float64 exactly as in the composition, the three match
 statistics float32 (a float32 of the composition's float64), and nulls become the variable's ``_FillValue``. Compression is lossless
 (zlib with shuffle). The public schema is defined once, here (``COLUMNS``, ``FLAG_BITS``). ``build`` writes the file and ``validate``
@@ -83,38 +88,41 @@ class Column:
 
 
 COLUMNS = (
-    Column("trajectory_id", "int64", False, "",
-           "Trajectory identifier, the running number of the trajectory in the file (0, 1, 2, ...). A trajectory is the track of one "
-           "feature through Sentinel-1 scenes."),
+    Column("trajectory_id", "char(20)", False, "",
+           "Trajectory identifier: 20 hexadecimal digits derived from the scene and position where the trajectory was seeded. The same "
+           "trajectory has the same identifier in every file and release of the same composition, so files of consecutive periods are "
+           "joined on it. A trajectory is the track of one feature through Sentinel-1 scenes."),
     Column("point_index", "int32", False, "",
-           "Position along the trajectory in time order: 0 for its first observation, then 1, 2, ..."),
+           "Position along the trajectory in this file, in time order: 0 for its first row, then 1, 2, ... (not continued from "
+           "previous files)."),
     Column("source_point_index", "int32", True, "",
-           "point_index of the observation of the same trajectory at which the displacement arriving here starts. Usually "
+           "point_index of the row of the same trajectory at which the displacement arriving here starts. Usually "
            "point_index - 1; it is smaller where the trajectory continued from an earlier observation because no scene pair "
-           "reached this scene from the latest one (then an observation between them has no continuation). Null at point_index 0."),
+           "reached this scene from the latest one (then an observation between them has no continuation). Null on rows without "
+           "displacement (the first row, and observations carried in from the previous file)."),
     Column("time", "timestamp_s_utc", False, "UTC", "Acquisition time of the Sentinel-1 scene of this observation."),
     Column("scene", "string", False, "", "Sentinel-1 product name of the scene this observation belongs to."),
     Column("x_m", "float64", False, "m", "Position, EPSG:3413 x."),
     Column("y_m", "float64", False, "m", "Position, EPSG:3413 y."),
     Column("dx_m", "float64", True, "m",
-           "Displacement in x from the observation source_point_index of the trajectory. Null at point_index 0."),
+           "Displacement in x from the observation source_point_index of the trajectory. Null on rows without displacement."),
     Column("dy_m", "float64", True, "m",
-           "Displacement in y from the observation source_point_index of the trajectory. Null at point_index 0."),
+           "Displacement in y from the observation source_point_index of the trajectory. Null on rows without displacement."),
     Column("speed_m_per_day", "float64", True, "m/day",
-           "Distance from the source observation divided by the elapsed time since it. Null at point_index 0."),
+           "Distance from the source observation divided by the elapsed time since it. Null on rows without displacement."),
     Column("selected_matches", "float32", True, "1",
            "Number of feature matches that support the displacement field at this position: the count at each of the three "
-           "surrounding field nodes, weighted by the position's barycentric weights (so not an integer). Null at point_index 0."),
+           "surrounding field nodes, weighted by the position's barycentric weights (so not an integer). Null on rows without displacement."),
     Column("support_radius_m", "float32", True, "m",
-           "Radius around the field nodes that holds the selected matches, weighted like selected_matches. Null at point_index 0."),
+           "Radius around the field nodes that holds the selected matches, weighted like selected_matches. Null on rows without displacement."),
     Column("maximum_residual_m", "float32", True, "m",
            "Largest disagreement between a selected match and the field node's displacement, weighted like selected_matches "
-           "(the tracker's own value, not a calibrated uncertainty). Null at point_index 0."),
+           "(the tracker's own value, not a calibrated uncertainty). Null on rows without displacement."),
     Column("quality_flags", "uint8", True, "",
            "Bit mask describing the displacement arriving at this observation: "
            + "; ".join(f"bit {bit} {name}" for name, bit in FLAG_BITS.items())
            + ". Flags never split trajectories; displacements rejected by the hard speed limit are not published. "
-           "Null at point_index 0."),
+           "Null on rows without displacement."),
 )
 COLUMN_NAMES = tuple(column.name for column in COLUMNS)
 
@@ -129,6 +137,7 @@ FORMAT = "NetCDF-4 (HDF5), CF-1.8 trajectory featureType, contiguous ragged arra
 CHUNK = 65_536
 COMPRESSION_LEVEL = 4
 TIME_UNITS = "seconds since 1970-01-01 00:00:00"
+ID_LENGTH = 20                     # hexadecimal digits of a trajectory id (the composition's id without its trj_ prefix)
 BATCH_ROWS = 1_000_000
 BUCKET_OBSERVATIONS = 20_000_000
 DEFAULT_METADATA: dict[str, Any] = {
@@ -365,34 +374,57 @@ def select_chain(tk: np.ndarray, start_ms: np.ndarray, end_ms: np.ndarray, rule:
 
 @dataclass
 class Index:
-    ukeys: np.ndarray          # sorted unique 64-bit keys
+    ukeys: np.ndarray          # sorted unique 64-bit keys (first 16 hex digits of the id)
     rank_of_ukey: np.ndarray   # file order of every key
+    key_by_rank: np.ndarray    # by rank: the 64-bit key
+    tail_by_rank: np.ndarray   # by rank: the last four hex digits of the id
     nlinks: np.ndarray         # by rank
-    first_ms: np.ndarray       # by rank
+    ncarried: np.ndarray       # by rank: rows that start before the window (observations carried in from the previous file); 0 if none
+    first_ms: np.ndarray       # by rank: time of the first row
     offset: np.ndarray         # by rank: first observation row of the trajectory
-    rowsize: np.ndarray        # by rank: nlinks + 1
-    links: int                 # published links (on the chain)
+    rowsize: np.ndarray        # by rank: nlinks + max(1, ncarried)
+    links: int                 # published links
     rejected: int              # extensions rejected by the composition (not published)
-    off_chain: int = 0         # accepted extensions off the published chain (not published)
-    keep_rows: np.ndarray | None = None  # over the accepted extensions in file order: True = published
+    off_chain: int = 0         # accepted extensions in the window off the published chain (not published)
+    outside_window: int = 0    # accepted extensions that end outside the window (not published here)
+    keep_rows: np.ndarray | None = None  # chain rules only, over the accepted extensions in file order: True = on the chain
     chain_rule: str = "none"
+    window: tuple[int | None, int | None] = (None, None)   # [start, end) of the link end times, epoch ms
 
 
-def index_source(extensions: Path, batch_rows: int = BATCH_ROWS, chain_rule: str = "none") -> Index:
-    """Pass 1: choose the published chain of every trajectory, then per trajectory the number of links and its first start time;
-    fixes the order of the file."""
+def _in_window(end_ms: np.ndarray, window: tuple[int | None, int | None]) -> np.ndarray:
+    lo, hi = window
+    mask = np.ones(len(end_ms), dtype=bool)
+    if lo is not None:
+        mask &= end_ms >= lo
+    if hi is not None:
+        mask &= end_ms < hi
+    return mask
+
+
+def index_source(extensions: Path, batch_rows: int = BATCH_ROWS, chain_rule: str = "none",
+                 window: tuple[int | None, int | None] = (None, None)) -> Index:
+    """Pass 1: choose the published links (accepted, in the window, on the chain), then per trajectory the number of links and
+    rows and its first start time; fixes the order of the file.
+
+    A file holds the links that end in its window. Where a link starts before the window, its source observation is carried in
+    as a row without displacement, so every file is complete in itself and every link is published once."""
     pa, pc, pq = _pyarrow()
     keys_list, tails_list, start_list, end_list = [], [], [], []
-    rejected = 0
+    rejected = accepted_total = 0
     for batch in pq.ParquetFile(extensions).iter_batches(batch_size=batch_rows, columns=["trajectory_id", "start_time_utc", "end_time_utc", "accepted"]):
         table = pa.Table.from_batches([batch])
         if table["accepted"].null_count:
             raise ValueError("nulls in source column accepted")
         keep = _array(table["accepted"]).to_numpy(zero_copy_only=False).astype(bool)
         rejected += int((~keep).sum())
+        accepted_total += int(keep.sum())
+        ends = _epoch_ms_array(table["end_time_utc"])
+        if chain_rule == "none":                    # chains are chosen over all links of a trajectory, so the window comes after
+            keep &= _in_window(ends, window)
         keys, tails = _id_keys(table["trajectory_id"])
         keys_list.append(keys[keep]); tails_list.append(tails[keep])
-        start_list.append(_epoch_ms_array(table["start_time_utc"])[keep]); end_list.append(_epoch_ms_array(table["end_time_utc"])[keep])
+        start_list.append(_epoch_ms_array(table["start_time_utc"])[keep]); end_list.append(ends[keep])
     if not keys_list:
         raise ValueError("the extensions table is empty")
     keys, tails = np.concatenate(keys_list), np.concatenate(tails_list)
@@ -400,13 +432,19 @@ def index_source(extensions: Path, batch_rows: int = BATCH_ROWS, chain_rule: str
     del keys_list, tails_list, start_list, end_list
     if not len(keys):
         raise ValueError("no accepted extensions to publish")
-    accepted_links = len(keys)
-    if chain_rule == "none":
-        keep_rows = np.ones(len(keys), dtype=bool)          # the whole tree
-    else:
+    keep_rows = None
+    off_chain = 0
+    if chain_rule != "none":
         keep_rows, _ = select_chain(keys, starts, ends, chain_rule)
+        chain_links = int(keep_rows.sum())
+        keep = keep_rows & _in_window(ends, window)
+        off_chain = len(keys) - chain_links
+        keys, tails, starts = keys[keep], tails[keep], starts[keep]
+        if not len(keys):
+            raise ValueError("no extensions to publish in the window")
     del ends
-    keys, tails, starts = keys[keep_rows], tails[keep_rows], starts[keep_rows]
+    links = len(keys)
+    outside_window = accepted_total - off_chain - links
     order = np.argsort(keys, kind="stable")
     keys_sorted = keys[order]
     bounds = np.r_[0, np.flatnonzero(keys_sorted[1:] != keys_sorted[:-1]) + 1]
@@ -416,15 +454,22 @@ def index_source(extensions: Path, batch_rows: int = BATCH_ROWS, chain_rule: str
     tail_min, tail_max = np.minimum.reduceat(tails[order], bounds), np.maximum.reduceat(tails[order], bounds)
     if (tail_min != tail_max).any():
         raise ValueError("two trajectory ids share their first 16 hexadecimal digits")
-    links = len(keys)
+    # source observations before the window: one carried-in row for every distinct (trajectory, start time)
+    carried = np.zeros(len(ukeys), dtype=np.int64)
+    if window[0] is not None:
+        before = starts < window[0]
+        if before.any():
+            pairs = np.unique(np.c_[np.searchsorted(ukeys, keys[before]), starts[before]], axis=0)
+            carried = np.bincount(pairs[:, 0], minlength=len(ukeys)).astype(np.int64)
     del keys, tails, starts, order, keys_sorted
     by_rank = np.lexsort((ukeys, first))
     rank_of_ukey = np.empty(len(ukeys), dtype=np.int64)
     rank_of_ukey[by_rank] = np.arange(len(ukeys))
-    nlinks, first = counts[by_rank], first[by_rank]
-    rowsize = nlinks + 1
+    nlinks, first, carried = counts[by_rank], first[by_rank], carried[by_rank]
+    rowsize = nlinks + np.maximum(carried, 1)
     offset = np.r_[0, np.cumsum(rowsize)[:-1]]
-    return Index(ukeys, rank_of_ukey, nlinks, first, offset, rowsize, links, rejected, accepted_links - links, keep_rows, chain_rule)
+    return Index(ukeys, rank_of_ukey, ukeys[by_rank], tail_min[by_rank], nlinks, carried, first, offset, rowsize, links, rejected,
+                 off_chain, outside_window, keep_rows, chain_rule, window)
 
 
 # --------------------------------------------------------------------------------------------- spill
@@ -453,6 +498,8 @@ def spill_source(extensions: Path, index: Index, directory: Path, bucket_observa
     scene_id: dict[str, int] = {}
     scene_time: dict[int, int] = {}
     first_emitted = np.zeros(len(index.ukeys), dtype=bool)
+    carried_seen: set[tuple[int, int]] = set()
+    window_start = index.window[0]
     observations = 0
     accepted_seen = 0
     try:
@@ -463,10 +510,12 @@ def spill_source(extensions: Path, index: Index, directory: Path, bucket_observa
                 table = table.filter(pa.array(keep))
             if not table.num_rows:
                 continue
-            on_chain = index.keep_rows[accepted_seen:accepted_seen + table.num_rows]
+            published = _in_window(_epoch_ms_array(table["end_time_utc"]), index.window)
+            if index.keep_rows is not None:
+                published &= index.keep_rows[accepted_seen:accepted_seen + table.num_rows]
             accepted_seen += table.num_rows
-            if not on_chain.all():
-                table = table.filter(pa.array(on_chain))
+            if not published.all():
+                table = table.filter(pa.array(published))
             if not table.num_rows:
                 continue
             n = table.num_rows
@@ -501,11 +550,20 @@ def spill_source(extensions: Path, index: Index, directory: Path, bucket_observa
             links["sup"] = _floats(table["support_radius_m"], np.float32)
             links["res"] = _floats(table["maximum_residual_m"], np.float32)
             links["flags"], links["scene"] = flags, target_scene
-            # the first observation of a trajectory is the source of its earliest link(s); one record per trajectory
-            candidates = np.flatnonzero(start_ms == index.first_ms[rank])
+            # rows without displacement: the first observation of a trajectory (the source of its earliest link) and, where links
+            # start before the window, every distinct source observation before it (carried in from the previous file)
+            candidates = np.flatnonzero((start_ms == index.first_ms[rank]) & (index.ncarried[rank] == 0))
             candidates = candidates[np.unique(rank[candidates], return_index=True)[1]]
             candidates = candidates[~first_emitted[rank[candidates]]]
             first_emitted[rank[candidates]] = True
+            if window_start is not None:
+                before = np.flatnonzero(start_ms < window_start)
+                if len(before):
+                    before = before[np.unique(np.c_[rank[before], start_ms[before]], axis=0, return_index=True)[1]]
+                fresh = [(int(r), int(t)) not in carried_seen for r, t in zip(rank[before], start_ms[before])]
+                before = before[np.array(fresh, dtype=bool)]
+                carried_seen.update((int(r), int(t)) for r, t in zip(rank[before], start_ms[before]))
+                candidates = np.concatenate([candidates, before])
             firsts = np.empty(len(candidates), dtype=SPILL_DTYPE)
             firsts["rank"], firsts["ms"] = rank[candidates], start_ms[candidates]
             firsts["x"], firsts["y"] = _floats(table["x0_m"])[candidates], _floats(table["y0_m"])[candidates]
@@ -531,16 +589,29 @@ def spill_source(extensions: Path, index: Index, directory: Path, bucket_observa
     finally:
         for handle in handles.values():
             handle.close()
-    if accepted_seen != len(index.keep_rows):
+    if index.keep_rows is not None and accepted_seen != len(index.keep_rows):
         raise ValueError("the extensions table changed between passes")
-    if not first_emitted.all():
-        raise ValueError(f"{int((~first_emitted).sum())} trajectories have no first observation")
+    if len(carried_seen) != int(index.ncarried.sum()):
+        raise ValueError("the extensions table changed between passes (carried-in observations)")
+    if not (first_emitted | (index.ncarried > 0)).all():
+        raise ValueError(f"{int((~(first_emitted | (index.ncarried > 0))).sum())} trajectories have no first observation")
     names = list(scene_id)
     times = np.array([scene_time[i] for i in range(len(names))], dtype=np.int64)
     return Spill(directory, sorted(handles), names, times, observations)
 
 
 # --------------------------------------------------------------------------------------------- NetCDF
+
+
+def _hex_ids(keys: np.ndarray, tails: np.ndarray) -> np.ndarray:
+    """The 20 hexadecimal digits of every trajectory id as a (n, 20) array of single characters."""
+    digits = np.frombuffer(b"0123456789abcdef", dtype=np.uint8)
+    out = np.empty((len(keys), ID_LENGTH), dtype=np.uint8)
+    for j in range(16):
+        out[:, j] = digits[(keys >> np.uint64(60 - 4 * j)) & np.uint64(15)]
+    for j in range(4):
+        out[:, 16 + j] = digits[(tails.astype(np.uint64) >> np.uint64(12 - 4 * j)) & np.uint64(15)]
+    return out.view("S1")
 
 
 def _lonlat(x: np.ndarray, y: np.ndarray, block: int = 4_000_000) -> tuple[np.ndarray, np.ndarray]:
@@ -591,10 +662,13 @@ def write_netcdf(path: Path, index: Index, spill: Spill, period: str, release_id
         ds.createDimension("obs", n)
         ds.createDimension("scene", len(scene_names))
         coords = "time lat lon"
-        v_tid = ds.createVariable("trajectory_id", "i8", ("trajectory",), **kw_traj)
+        ds.createDimension("id_strlen", ID_LENGTH)
+        v_tid = ds.createVariable("trajectory_id", "S1", ("trajectory", "id_strlen"), zlib=True, complevel=COMPRESSION_LEVEL, shuffle=True,
+                                  chunksizes=(min(CHUNK, ntraj), ID_LENGTH))   # a char array: valid CF in every NetCDF tool
         v_tid.cf_role = "trajectory_id"
-        v_tid.long_name = "trajectory identifier, the running number of the trajectory in the file"
-        v_tid[:] = np.arange(ntraj, dtype=np.int64)
+        v_tid.long_name = describe["trajectory_id"].description
+        v_tid._Encoding = "ascii"
+        v_tid[:] = _hex_ids(index.key_by_rank, index.tail_by_rank)
         v_row = ds.createVariable("rowsize", "i4", ("trajectory",), **kw_traj)
         v_row.long_name = "number of observations in the trajectory"
         v_row.sample_dimension = "obs"
@@ -663,9 +737,11 @@ def write_netcdf(path: Path, index: Index, spill: Spill, period: str, release_id
                 raise ValueError(f"bucket {bucket} starts at row {written}, expected {int(index.offset[lo])}")
             pidx = (np.arange(len(rank)) - np.repeat(cuts, sizes)).astype(np.int32)
             is_first = pidx == 0
-            if not np.array_equal(is_first, records["flags"] == FLAG_FILL) or (records["ms"][is_first] != index.first_ms[lo:hi]).any():
+            no_step = records["flags"] == FLAG_FILL          # rows without displacement: first rows and observations carried in
+            lead = np.maximum(index.ncarried[lo:hi], 1)      # they form the start of every trajectory
+            if not np.array_equal(no_step, pidx < np.repeat(lead, sizes)) or (records["ms"][is_first] != index.first_ms[lo:hi]).any():
                 raise ValueError(f"bucket {bucket}: first observations are not the first links' sources")
-            step = ~is_first
+            step = ~no_step
             ms, x, y = records["ms"], records["x"], records["y"]
             # the observation every displacement starts at: same trajectory, time = end time - elapsed, position = end - displacement
             span = int(ms.max() - ms.min()) + 1
@@ -704,7 +780,9 @@ def write_netcdf(path: Path, index: Index, spill: Spill, period: str, release_id
             stats["y_min"], stats["y_max"] = min(stats["y_min"], float(y.min())), max(stats["y_max"], float(y.max()))
             stats["lat_min"], stats["lat_max"] = min(stats["lat_min"], float(lat.min())), max(stats["lat_max"], float(lat.max()))
             stats["lon_min"], stats["lon_max"] = min(stats["lon_min"], float(lon.min())), max(stats["lon_max"], float(lon.max()))
-            stats["ms_min"], stats["ms_max"] = min(stats["ms_min"], int(ms.min())), max(stats["ms_max"], int(ms.max()))
+            owned = ms if index.window[0] is None else ms[ms >= index.window[0]]   # carried-in observations are not this file's coverage
+            if len(owned):
+                stats["ms_min"], stats["ms_max"] = min(stats["ms_min"], int(owned.min())), max(stats["ms_max"], int(owned.max()))
             f = records["flags"][step]
             status_counts["unflagged"] += int((f == 0).sum())
             for name, bit in FLAG_BITS.items():
@@ -741,7 +819,10 @@ def write_netcdf(path: Path, index: Index, spill: Spill, period: str, release_id
         ds.time_coverage_end = _utc_text(_ms_to_datetime(stats["ms_max"]))
         ds.geospatial_lat_min, ds.geospatial_lat_max = stats["lat_min"], stats["lat_max"]
         ds.geospatial_lon_min, ds.geospatial_lon_max = stats["lon_min"], stats["lon_max"]
-        ds.observations, ds.trajectories, ds.displacements = np.int64(n), np.int64(ntraj), np.int64(n - ntraj)
+        ds.observations, ds.trajectories, ds.displacements = np.int64(n), np.int64(ntraj), np.int64(index.links)
+        ds.window_start = _utc_text(_ms_to_datetime(index.window[0])) if index.window[0] is not None else "none"
+        ds.window_end = _utc_text(_ms_to_datetime(index.window[1])) if index.window[1] is not None else "none"
+        ds.carried_in_observations = np.int64(int(index.ncarried.sum()))
         ds.chain_rule = ("none: the whole tree of each trajectory is published; source_point_index gives the observation each displacement starts at"
                          if index.chain_rule == "none" else
                          f"one chain per trajectory: the path from its first observation to its {index.chain_rule} observation; observations and "
@@ -751,12 +832,15 @@ def write_netcdf(path: Path, index: Index, spill: Spill, period: str, release_id
         ds.history = f"{datetime.now(timezone.utc):%Y-%m-%d}: written by limosat.publish from the primary composition, release {release_id}"
         ds.comment = ("Contiguous ragged array (CF 9.3.3): trajectory i is obs[offset_i : offset_i + rowsize_i] with offset = "
                       "cumsum(rowsize) shifted by one. Trajectories are ordered by time_start. Scene names: scene_name[scene_index]. "
-                      "Null displacement values (first observation of a trajectory) are _FillValue. A trajectory does not have "
-                      "an observation on every scene: the time between observations varies.")
+                      "Null displacement values (rows without displacement) are _FillValue. A file holds the displacements that end in "
+                      "its window; where one starts before the window, its source observation is carried in as a row without "
+                      "displacement (time before window_start), so each file is complete in itself. To join files, join on "
+                      "trajectory_id and keep one row per (trajectory_id, time), the one with a displacement where there are two. A trajectory does not have an observation on every scene: "
+                      "the time between observations varies.")
     finally:
         ds.close()
     return {
-        "rows": n, "trajectories": ntraj, "displacements": n - ntraj, "scenes": len(scene_names),
+        "rows": n, "trajectories": ntraj, "displacements": index.links, "carried_in_observations": int(index.ncarried.sum()), "scenes": len(scene_names),
         "time_start": _utc_text(_ms_to_datetime(stats["ms_min"])), "time_end": _utc_text(_ms_to_datetime(stats["ms_max"])),
         "bounds_epsg3413_m": {k: stats[k] for k in ("x_min", "x_max", "y_min", "y_max")},
         "flag_counts": status_counts,
@@ -779,24 +863,47 @@ def _qc_summary(manifest: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _parse_day(text: str | None) -> int | None:
+    """Epoch milliseconds of a UTC date or date-time (YYYY-MM-DD[THH:MM:SS]); None stays None."""
+    if text is None:
+        return None
+    value = datetime.fromisoformat(text)
+    return _ms(value if value.tzinfo else value.replace(tzinfo=timezone.utc))
+
+
+def _ms(value: datetime) -> int:
+    return int((value - datetime(1970, 1, 1, tzinfo=timezone.utc)) / timedelta(milliseconds=1))
+
+
 def default_period(index: Index) -> str:
-    first = _ms_to_datetime(int(index.first_ms.min()))
-    return f"{first:%Y%m}"
+    """Name of the period: the months of the window if it is closed, else first and last start month."""
+    lo, hi = index.window
+    if lo is not None and hi is not None:
+        return f"{_ms_to_datetime(lo):%Y%m}_{_ms_to_datetime(hi - 1):%Y%m}"
+    first, last = _ms_to_datetime(int(index.first_ms.min())), _ms_to_datetime(int(index.first_ms.max()))
+    return f"{first:%Y%m}_{last:%Y%m}"
 
 
 def build(source_dir: Path, output_dir: Path, release_id: str, period: str | None = None, overwrite: bool = False,
           verify_source: bool = True, metadata: dict[str, Any] | None = None, validate_output: bool = True,
           sample_modulus: int = 50, tmp_dir: Path | None = None, bucket_observations: int = BUCKET_OBSERVATIONS,
-          batch_rows: int = BATCH_ROWS, chain_rule: str = "none") -> dict[str, Any]:
-    """Publish a primary composition into one NetCDF file plus manifest.json in the output directory and validate it."""
+          batch_rows: int = BATCH_ROWS, chain_rule: str = "none", window_start: str | None = None,
+          window_end: str | None = None) -> dict[str, Any]:
+    """Publish a primary composition into one NetCDF file plus manifest.json in the output directory and validate it.
+
+    ``window_start`` and ``window_end`` (UTC dates, half-open) select the displacements that end in the file's window; without them
+    the file holds the whole composition."""
     source_dir, output_dir = Path(source_dir), Path(output_dir)
     source = inspect_source(source_dir, verify_checksum=verify_source)
     output_dir.mkdir(parents=True, exist_ok=True)
     print("pass 1: indexing trajectories", flush=True)
-    index = index_source(source.extensions, batch_rows, chain_rule)
-    print(f"  chain rule {chain_rule}: {index.links:,} links published, {index.off_chain:,} off the chains (not published)", flush=True)
-    last = _ms_to_datetime(int(index.first_ms.max()))
-    period = period or f"{default_period(index)}_{last:%Y%m}"
+    window = (_parse_day(window_start), _parse_day(window_end))
+    if None not in window and window[0] >= window[1]:
+        raise ValueError("the window must end after it starts")
+    index = index_source(source.extensions, batch_rows, chain_rule, window)
+    print(f"  chain rule {chain_rule}: {index.links:,} links published, {index.off_chain:,} off the chains and {index.outside_window:,} "
+          f"outside the window (not published)", flush=True)
+    period = period or default_period(index)
     output = output_dir / f"limosat_eloftr_{period}.nc"
     temporary = output.with_suffix(".nc.tmp")
     if output.exists() and not overwrite:
@@ -819,7 +926,8 @@ def build(source_dir: Path, output_dir: Path, release_id: str, period: str | Non
     finally:
         shutil.rmtree(spill_dir, ignore_errors=True)
     entry.update({"period": period, "file": output.name, "bytes": output.stat().st_size, "sha256": sha256(output),
-                  "links_rejected_not_published": index.rejected, "links_off_chain_not_published": index.off_chain})
+                  "links_rejected_not_published": index.rejected, "links_off_chain_not_published": index.off_chain,
+                  "links_outside_window_not_published": index.outside_window})
     manifest = {
         "schema_version": SCHEMA_VERSION,
         "product": PRODUCT,
@@ -828,6 +936,9 @@ def build(source_dir: Path, output_dir: Path, release_id: str, period: str | Non
         "format": FORMAT,
         "crs": CRS,
         "flag_bits": FLAG_BITS,
+        "window": {"start": window_start, "end": window_end,
+                   "definition": "the file holds the displacements that end in [start, end) (UTC); a displacement that starts before start "
+                   "has its source observation carried in as a row without displacement; null bounds are open"},
         "chain_rule": {"rule": chain_rule, "definition": "none: the whole tree of every trajectory is published, source_point_index gives "
                        "the observation each displacement starts at; latest or deepest: one chain per trajectory, the path from the "
                        "first observation to the latest observation or to the observation with the most links above it"},
@@ -885,20 +996,30 @@ def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch
         ntraj, n = len(rowsize), int(rowsize.sum())
         if n != d.dimensions["obs"].size or n != entry["rows"] or ntraj != entry["trajectories"] or ntraj != d.dimensions["trajectory"].size:
             raise ValueError(f"{output.name}: observation or trajectory counts differ from the manifest")
-        if not np.array_equal(d["trajectory_id"][:], np.arange(ntraj)):
-            raise ValueError(f"{output.name}: trajectory ids are not 0..n-1")
+        d.set_auto_chartostring(False)
+        ids = np.ascontiguousarray(d["trajectory_id"][:]).view(f"S{ID_LENGTH}").ravel()
+        if ids.dtype.itemsize != ID_LENGTH or len(np.unique(ids)) != ntraj \
+                or (_HEX[np.frombuffer(ids.tobytes(), dtype=np.uint8)] == 255).any():
+            raise ValueError(f"{output.name}: trajectory ids are not {ntraj} distinct strings of {ID_LENGTH} hexadecimal digits")
         offset = np.r_[0, np.cumsum(rowsize)]
         pidx = d["point_index"][:]
         if np.any(pidx != np.arange(n) - np.repeat(offset[:-1], rowsize)):
             raise ValueError(f"{output.name}: point_index is not 0..n-1 within every trajectory")
         sp = d["source_point_index"][:]
-        step_rows = pidx > 0
-        if np.any(sp[step_rows] < 0) or np.any(sp[step_rows] >= pidx[step_rows]) or not (sp[~step_rows] == -1).all():
-            raise ValueError(f"{output.name}: source_point_index is not an earlier point_index of the trajectory (and -1 at the first observation)")
+        step_rows = sp >= 0                                    # rows with a displacement
+        if np.any(sp[step_rows] >= pidx[step_rows]) or np.any(sp < -1) or not (sp[pidx == 0] == -1).all() \
+                or np.any(step_rows & (d["quality_flags"][:] == FLAG_FILL)) or np.any(~step_rows & (d["quality_flags"][:] != FLAG_FILL)):
+            raise ValueError(f"{output.name}: source_point_index is not an earlier point_index of the trajectory (and -1 on rows without displacement)")
         if manifest["chain_rule"]["rule"] != "none" and np.any(sp[step_rows] != pidx[step_rows] - 1):
             raise ValueError(f"{output.name}: a chain file has a displacement that does not start at the previous observation")
-        del step_rows
         time = np.rint(d["time"][:] * 1000).astype(np.int64)
+        window = (_parse_day(manifest["window"]["start"]), _parse_day(manifest["window"]["end"]))
+        if window[0] is not None and (time[step_rows] < window[0]).any() or window[1] is not None and (time[step_rows] >= window[1]).any():
+            raise ValueError(f"{output.name}: a displacement ends outside the window")
+        lead_rows = ~step_rows                                  # rows without displacement start every trajectory
+        if np.any(lead_rows[1:] & ~lead_rows[:-1] & (pidx[1:] > 0)):
+            raise ValueError(f"{output.name}: a row without displacement follows a displacement")
+
         tstart, tend = d["time_start"][:], d["time_end"][:]
         if np.any(np.diff(tstart) < 0) or not np.array_equal(np.rint(tstart * 1000).astype(np.int64), time[offset[:-1]]) \
                 or not np.array_equal(np.rint(tend * 1000).astype(np.int64), time[offset[1:] - 1]):
@@ -909,7 +1030,6 @@ def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch
             raise ValueError(f"{output.name}: times do not increase along a trajectory")
         if list(d["quality_flags"].flag_masks) != [1 << b for b in FLAG_BITS.values()] or d["quality_flags"].flag_meanings.split() != list(FLAG_BITS):
             raise ValueError(f"{output.name}: flag masks or meanings differ from the schema")
-        first_x, first_y = d["x_m"][:][offset[:-1]], d["y_m"][:][offset[:-1]]
         d.set_auto_chartostring(False)
         chars = np.ascontiguousarray(d["scene_name"][:])
         names_all = np.array([row.rstrip(b"\x00").decode("ascii") for row in chars.view(f"S{chars.shape[1]}").reshape(-1)], dtype=object)
@@ -939,29 +1059,42 @@ def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch
             # the chain of every sampled trajectory, chosen again from all its links
             on_chain, _ = select_chain(keys, _epoch_ms_array(table["start_time_utc"]), _epoch_ms_array(table["end_time_utc"]), manifest["chain_rule"]["rule"])
             table, keys = table.filter(pa.array(on_chain)), keys[on_chain]
+        in_window = _in_window(_epoch_ms_array(table["end_time_utc"]), window)
+        table, keys = table.filter(pa.array(in_window)), keys[in_window]
+        if not len(keys):
+            raise ValueError("the sample selected no trajectories with a displacement in the window")
         src = {"start": _epoch_ms_array(table["start_time_utc"]), "end": _epoch_ms_array(table["end_time_utc"])}
         starts = np.r_[0, np.flatnonzero(keys[1:] != keys[:-1]) + 1]
         sizes = np.diff(np.r_[starts, len(keys)])
-        # file trajectory of every sampled source trajectory: the one with the same first observation (time, x, y)
-        first_ms = src["start"][starts]
-        x0, y0 = _floats(table["x0_m"])[starts], _floats(table["y0_m"])[starts]
-        file_first = {}
-        wanted_times = set(first_ms.tolist())
-        candidates = np.flatnonzero(np.isin(time[offset[:-1]], list(wanted_times)))
-        for t in candidates:
-            file_first[(int(time[offset[t]]), float(first_x[t]), float(first_y[t]))] = int(t)
-        mapped = np.array([file_first.get((int(m), float(a), float(b)), -1) for m, a, b in zip(first_ms, x0, y0)])
-        if (mapped < 0).any():
-            raise ValueError(f"{output.name}: {int((mapped < 0).sum())} sampled trajectories have no matching first observation in the file")
-        if len(set(mapped.tolist())) != len(mapped):
-            raise ValueError(f"{output.name}: two sampled trajectories map to the same file trajectory")
-        if (rowsize[mapped] != sizes + 1).any():
+        traj_of = np.repeat(np.arange(len(starts)), sizes)
+        # rows without displacement that the file must hold for every sampled trajectory: its distinct source observations before the
+        # window, or if there are none the source of its earliest link
+        before = (src["start"] < window[0]) if window[0] is not None else np.zeros(len(keys), dtype=bool)
+        earliest = src["start"] == np.repeat(np.minimum.reduceat(src["start"], starts), sizes)
+        n_before = np.bincount(traj_of[before], minlength=len(starts))
+        lead = np.flatnonzero(before | (earliest & (n_before[traj_of] == 0)))
+        lead = lead[np.unique(np.c_[traj_of[lead], src["start"][lead]], axis=0, return_index=True)[1]]
+        lead = lead[np.lexsort((src["start"][lead], traj_of[lead]))]
+        n_lead = np.bincount(traj_of[lead], minlength=len(starts))
+        # file trajectory of every sampled source trajectory, by its identifier (the source's without the trj_ prefix)
+        wanted_ids = np.array([text[4:].encode("ascii") for text in table["trajectory_id"].take(pa.array(starts)).to_pylist()], dtype=f"S{ID_LENGTH}")
+        sorted_ids = np.argsort(ids)
+        found = np.minimum(np.searchsorted(ids[sorted_ids], wanted_ids), ntraj - 1)
+        mapped = sorted_ids[found]
+        if (ids[mapped] != wanted_ids).any():
+            raise ValueError(f"{output.name}: {int((ids[mapped] != wanted_ids).sum())} sampled trajectories are not in the file")
+        if (rowsize[mapped] != sizes + n_lead).any():
             raise ValueError(f"{output.name}: sampled trajectories have a different number of observations than in the source")
-        # rows of the file: first observation then each link, in the source's end-time order
-        link_file_row = np.repeat(offset[mapped] + 1, sizes) + (np.arange(len(keys)) - np.repeat(starts, sizes))
-        first_file_row = offset[mapped]
+        # rows of the file: the rows without displacement, then each link in the source's end-time order
+        link_file_row = np.repeat(offset[mapped] + n_lead, sizes) + (np.arange(len(keys)) - np.repeat(starts, sizes))
+        lead_file_row = offset[mapped][traj_of[lead]] + (np.arange(len(lead)) - np.repeat(np.r_[0, np.cumsum(n_lead)[:-1]], n_lead))
         name = output.name
         scene_names = names_all
+        _same(time[lead_file_row], src["start"][lead], "start times of carried-in or first observations", name)
+        _same(get("x_m", lead_file_row), _floats(table["x0_m"])[lead], "x of carried-in or first observations", name)
+        _same(get("y_m", lead_file_row), _floats(table["y0_m"])[lead], "y of carried-in or first observations", name)
+        _same(scene_names[get("scene_index", lead_file_row)], np.array(_array(table["source_image_id"]).take(pa.array(lead)).to_pylist(), dtype=object),
+              "scenes of carried-in or first observations", name)
         for rows in (link_file_row,):
             _same(time[rows], src["end"], "end times", name)
             _same(get("x_m", rows), _floats(table["x1_m"]), "x", name)
@@ -980,12 +1113,12 @@ def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch
         _same(get("y_m", prev_row), _floats(table["y0_m"]), "source y", name)
         _same(time[prev_row], src["start"], "source times", name)
         _same(scene_names[get("scene_index", prev_row)], np.array(_array(table["source_image_id"]).to_pylist(), dtype=object), "source scenes", name)
-        # first observations carry no displacement values
+        # rows without displacement carry no displacement values
         for key in ("dx_m", "dy_m", "speed_m_per_day", "selected_matches", "support_radius_m", "maximum_residual_m"):
-            if not np.isnan(get(key, first_file_row)).all():
-                raise ValueError(f"{name}: first observations carry {key}")
-        if not (get("quality_flags", first_file_row) == FLAG_FILL).all():
-            raise ValueError(f"{name}: first observations carry quality flags")
+            if not np.isnan(get(key, lead_file_row)).all():
+                raise ValueError(f"{name}: rows without displacement carry {key}")
+        if not (get("quality_flags", lead_file_row) == FLAG_FILL).all():
+            raise ValueError(f"{name}: rows without displacement carry quality flags")
         result = {"status": "passed", "rows": entry["rows"], "sampled_trajectories": int(len(mapped)), "sampled_displacements": int(len(keys)),
                   "sample_modulus": sample_modulus}
         print(json.dumps(result), flush=True)
@@ -1010,7 +1143,10 @@ def _parser() -> argparse.ArgumentParser:
         if name == "build":
             command.add_argument("--release-id", required=True)
             command.add_argument("--metadata", type=Path, help="JSON with title, summary, keywords, creators, license, acknowledgement, ...")
-            command.add_argument("--period", help="name of the period in the file name and title (default: first and last start month)")
+            command.add_argument("--period", help="name of the period in the file name and title (default: the months of the window, else "
+                                 "first and last start month)")
+            command.add_argument("--window-start", help="UTC date: publish displacements that end on or after it (default: from the start)")
+            command.add_argument("--window-end", help="UTC date: publish displacements that end before it (default: to the end)")
             command.add_argument("--overwrite", action="store_true")
             command.add_argument("--skip-source-checksum", action="store_true", help="do not hash the extensions table against its manifest")
             command.add_argument("--no-validate", action="store_true", help="skip the validation that normally follows the build")
@@ -1028,7 +1164,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "build":
         metadata = json.loads(args.metadata.read_text()) if args.metadata else None
         result = build(args.source, args.output_dir, args.release_id, args.period, args.overwrite, not args.skip_source_checksum, metadata,
-                       not args.no_validate, args.sample_modulus, args.tmp_dir, args.bucket_observations, args.batch_rows, args.chain_rule)["totals"]
+                       not args.no_validate, args.sample_modulus, args.tmp_dir, args.bucket_observations, args.batch_rows, args.chain_rule,
+                       args.window_start, args.window_end)["totals"]
     else:
         result = validate(args.source, args.output_dir, args.sample_modulus, args.batch_rows)
     print(json.dumps(result, indent=2, sort_keys=True, default=str))

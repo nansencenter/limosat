@@ -1,8 +1,8 @@
 # Published trajectory dataset (EfficientLoFTR)
 
 `limosat.publish` converts a primary composition (`limosat compose-parquet`, see `composition.md`) into the public
-LiMOSAT-EfficientLoFTR trajectory dataset (schema 1): one CF-1.8 trajectory file in NetCDF4 for the composed period (for example
-January to April 2020), with a `manifest.json`. The format deliberately follows the public release of the ORB pipeline
+LiMOSAT-EfficientLoFTR trajectory dataset (schema 1): one CF-1.8 trajectory file in NetCDF4 for a window of the composition (the whole composition, for example January to April 2020, or
+one year of a longer one), with a `manifest.json`. The format deliberately follows the public release of the ORB pipeline
 (`limosat.publish` on the `olivia` branch, schema 2): the same dimensions, ordering, naming, compression, global attributes, manifest
 and build/validate commands, so that users and readers handle both alike. The observation variables differ because the pipelines
 record different things. This branch does not import the ORB code; the two publishers are independent.
@@ -23,9 +23,11 @@ python -m limosat.publish build \
   --release-id limosat_eloftr_v1 \
   --metadata netcdf_metadata.json \               # title, summary, creators (ORCID), licence, acknowledgement; optional
   --tmp-dir /path/with/room/for/scratch           # about 80 bytes per observation, removed afterwards
+  --window-start 2020-01-01 --window-end 2021-01-01   # optional: the displacements that end in [start, end) (UTC)
 ```
 
-`build` writes `limosat_eloftr_<period>.nc` (`--period` names the period; the default is the first and last start month) and
+`build` writes `limosat_eloftr_<period>.nc` (`--period` names the period; the default is the months of the window, or the first and last
+start month without one) and
 `manifest.json`, then validates the file (`--no-validate` skips that). `--overwrite` replaces an existing file;
 `--skip-source-checksum` skips hashing the extensions table against the composition manifest. Internal provenance (source path,
 checksums, run id, configuration hash, QC protocol) is written next to, not inside, the output folder as
@@ -59,7 +61,7 @@ A file is a CF *trajectory* featureType in the contiguous ragged array represent
   each trajectory, so trajectory *i* is `obs[offset[i] : offset[i] + rowsize[i]]` of every `obs` variable;
 - trajectories are ordered by start time (`time_start`, ascending, ties by an internal id) and the observations of a trajectory in time
   order (`point_index`, 0 at the first observation), so a date window reads as a few contiguous runs and one trajectory is a slice;
-- `trajectory_id` (the running number in the file, `cf_role`), `time_start`, `time_end` on the trajectory dimension;
+- `trajectory_id` (`cf_role`; 20 hexadecimal digits as a character array, see below), `time_start`, `time_end` on the trajectory dimension;
 - on the observation dimension: `time` (float64 seconds since 1970-01-01), `lat`/`lon` (WGS 84, computed from the positions),
   `x_m`/`y_m` (EPSG:3413 metres, grid mapping `crs`), `point_index`, `source_point_index`, `dx_m`, `dy_m`, `speed_m_per_day`,
   `selected_matches`, `support_radius_m`, `maximum_residual_m`, `quality_flags` (`flag_masks`/`flag_meanings`), `scene_index`;
@@ -71,6 +73,30 @@ Nothing is rounded or packed: times, positions and displacements are the interna
 float32 of the internal float64, and compression is lossless (zlib level 4 with shuffle, 65,536-observation chunks). The global
 attributes follow CF and ACDD (title, summary, creators with ORCID, licence, time coverage, bounds, release id, schema version, QC
 policy, counts).
+
+### Trajectory identifiers
+
+The identifier is the composition's own: a hash of the scene and the millimetre-rounded position where the trajectory was seeded (20
+hexadecimal digits, 80 bits; the composition writes them with a `trj_` prefix, which the release leaves out). It depends on nothing
+else, so a trajectory has the same identifier in every file of the same composition and files of consecutive windows are joined on it
+without any lookup table. The chance that two of 160 million trajectories share an identifier is about 1 in 100 million; the build
+refuses a file in which two identifiers share their first 16 digits but not the rest. It is stored as a character array, which every NetCDF tool reads (string variables fail the CF checker).
+
+### Windows (one file per year)
+
+A file holds the displacements that **end** in its window (`--window-start`, `--window-end`, UTC, half-open), so every displacement
+is published in exactly one file and there is no overlap and no ownership flag. Where a displacement starts before the window, its
+source observation is **carried in** as a row without displacement (all displacement variables missing, `quality_flags` 255, `time`
+before `window_start`), so every file is complete in itself: a trajectory that continues from the previous year starts with its last
+observation(s) of that year, and `source_point_index` and `point_index` refer to rows of this file. A trajectory can start with more
+than one such row, because in the tree a displacement may start at an older observation. Nothing is needed from the previous year to
+build a year, so years can be built in any order, or rebuilt alone.
+
+To join files, join on `trajectory_id` and keep one row per (`trajectory_id`, `time`), the one with a displacement where there are two
+(a carried-in observation also appears, with its displacement, in the file where it ended). A seed whose first displacement ends in
+the next window is published only as a carried-in row of that file. `time_coverage_start`/`time_coverage_end` cover the file's own
+observations; the global attributes `window_start`, `window_end` (`none` if open) and `carried_in_observations` describe the window,
+and the manifest counts the displacements left out because they end outside it.
 
 ### Observations, gaps and the tree
 

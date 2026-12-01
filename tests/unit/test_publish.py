@@ -12,7 +12,7 @@ pytest.importorskip("pyproj")
 from limosat import publish  # noqa: E402
 
 T0 = datetime(2020, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
-SCENES = [f"S1A_EW_GRDM_1SDH_2020010{d}T000000_2020010{d}T000100_000{d}_00_{d}ABC" for d in range(1, 8)]
+SCENES = [f"S1A_EW_GRDM_1SDH_2020010{d % 10}T0000{d:02d}_2020010{d % 10}T0001{d:02d}_000{d % 10}_00_{d}ABC" for d in range(1, 80)]
 
 
 def tid(n: int) -> str:
@@ -80,6 +80,12 @@ def build(tmp_path, records=None, **kwargs):
     return source, out, manifest
 
 
+def ids_of(ds):
+    ds.set_auto_chartostring(False)
+    chars = np.ascontiguousarray(ds["trajectory_id"][:])
+    return [row.decode() for row in chars.view(f"S{chars.shape[1]}").reshape(-1)]
+
+
 def read(out):
     manifest = json.loads((out / "manifest.json").read_text())
     ds = netCDF4.Dataset(out / manifest["files"][0]["file"])
@@ -100,7 +106,8 @@ def test_default_publishes_the_whole_tree_with_source_point_index(tmp_path):
         assert manifest["chain_rule"]["rule"] == "none" and ds.chain_rule.startswith("none")
         # ordered by start time: 2 (-3 h), 5 (0 h), 8 (2 h), 9 (5 h)
         assert list(ds["time_start"][:]) == [(T0 + timedelta(hours=h)).timestamp() for h in (-3, 0, 2, 5)]
-        assert list(ds["trajectory_id"][:]) == [0, 1, 2, 3]
+        # the identifier is the composition's, without the trj_ prefix: the same in every file of the composition
+        assert ids_of(ds) == [f"{n:016x}abcd" for n in (2, 5, 8, 9)]
         assert list(ds["point_index"][:]) == [0, 1, 0, 1, 2, 3, 4, 0, 1, 0, 1, 2]
         # trajectory 5: R (0 h), a1 (2 h), a2 (5 h), a3 (8 h), b1 (30 h); b1 starts at R, not at the previous row a3
         assert list(ds["source_point_index"][:]) == [-1, 0, -1, 0, 1, 2, 0, -1, 0, -1, 0, 1]
@@ -251,3 +258,117 @@ def test_single_bucket_and_many_buckets_give_the_same_file(tmp_path):
     finally:
         a.close()
         b.close()
+
+
+def build_window(tmp_path, start=None, end=None, **kwargs):
+    return build(tmp_path, window_start=start, window_end=end, **kwargs)
+
+
+def test_windows_publish_every_link_once_and_each_file_is_complete(tmp_path):
+    # split at 6 h: trajectory 5 has links ending at 2 h and 5 h (before) and 8 h and 30 h (after); trajectory 9 only after
+    _, out_a, man_a = build_window(tmp_path / "a", end="2020-01-01T06:00:00")
+    _, out_b, man_b = build_window(tmp_path / "b", start="2020-01-01T06:00:00")
+    assert man_a["totals"]["displacements"] + man_b["totals"]["displacements"] == 8
+    assert man_a["files"][0]["links_outside_window_not_published"] == 4 and man_b["files"][0]["links_outside_window_not_published"] == 4
+    _, a = read(out_a)
+    _, b = read(out_b)
+    try:
+        assert ids_of(a) == [f"{n:016x}abcd" for n in (2, 5, 8)] and ids_of(b) == [f"{n:016x}abcd" for n in (5, 9)]
+        # file B: trajectory 5 starts with R (0 h) and a2 (5 h), carried in; its links to a3 (from a2) and b1 (from R) follow
+        assert list(b["rowsize"][:]) == [4, 3] and b.carried_in_observations == 3
+        assert list(b["point_index"][:][:4]) == [0, 1, 2, 3]
+        assert list(b["source_point_index"][:][:4]) == [-1, -1, 1, 0]
+        assert list(b["quality_flags"][:][:4]) == [255, 255, 0, 2]
+        assert np.isnan(b["dx_m"][:][:2]).all()
+        assert b["time"][:][0] == T0.timestamp() and b["time"][:][1] == (T0 + timedelta(hours=5)).timestamp()
+        # trajectory 9 starts before the window at 5 h: one carried-in row, then 8 h and 30 h
+        assert list(b["time"][:][4:7]) == [(T0 + timedelta(hours=h)).timestamp() for h in (5, 8, 30)]
+        # time coverage is the file's own: carried-in rows do not count; the window is recorded
+        assert b.time_coverage_start == "2020-01-01T08:00:00Z" and b.window_start == "2020-01-01T06:00:00Z" and b.window_end == "none"
+        assert a.carried_in_observations == 0 and list(a["rowsize"][:]) == [2, 3, 2]
+        assert man_b["window"]["start"] == "2020-01-01T06:00:00" and man_b["files"][0]["period"] == "202001_202001"
+    finally:
+        a.close()
+        b.close()
+
+
+def test_a_window_with_a_chain_rule_carries_in_the_chains_source(tmp_path):
+    _, out, manifest = build_window(tmp_path, start="2020-01-01T06:00:00", chain_rule="latest")
+    _, ds = read(out)
+    try:
+        # trajectory 5's chain is R -> b1 (30 h): R is carried in; trajectory 9 has two links, the first starting at 5 h
+        assert list(ds["rowsize"][:]) == [2, 3]
+        assert list(ds["source_point_index"][:]) == [-1, 0, -1, 0, 1]
+    finally:
+        ds.close()
+
+
+def test_a_window_without_links_is_refused(tmp_path):
+    source = write_composition(tmp_path / "composition", rows())
+    with pytest.raises(ValueError, match="no accepted extensions"):
+        publish.build(source, tmp_path / "release", "test_v1", tmp_dir=tmp_path / "spill", validate_output=False,
+                      window_start="2021-01-01")
+    with pytest.raises(ValueError, match="end after it starts"):
+        publish.build(source, tmp_path / "release", "test_v1", tmp_dir=tmp_path / "spill", validate_output=False,
+                      window_start="2020-02-01", window_end="2020-01-01")
+
+
+def random_tree_rows(seed, trajectories=30):
+    """Trajectories as trees: every link starts at a random earlier observation and ends at a new hour (scene = hour)."""
+    rng = np.random.default_rng(seed)
+    out = []
+    for n in range(1, trajectories + 1):
+        t0 = int(rng.integers(0, 20))
+        observations = [(t0, float(rng.uniform(-1e5, 1e5)), float(rng.uniform(-1e5, 1e5)))]
+        for _ in range(int(rng.integers(1, 12))):
+            hour, x0, y0 = observations[int(rng.integers(0, len(observations)))]
+            end = observations[-1][0] + int(rng.integers(1, 5))
+            x1, y1 = x0 + float(rng.normal(0, 800)), y0 + float(rng.normal(0, 800))
+            out.append(link(n, hour, end, hour, end, x0, y0, x1, y1))
+            observations.append((end, x1, y1))
+    return out
+
+
+def trajectories_of(out):
+    """{id: [(time, x, y, time of the observation the displacement starts at or None)]} of a release file."""
+    _, ds = read(out)
+    try:
+        ids, offset = ids_of(ds), np.r_[0, np.cumsum(ds["rowsize"][:])]
+        time, x, y, src = ds["time"][:], ds["x_m"][:], ds["y_m"][:], ds["source_point_index"][:]
+        return {i: [(float(time[r]), float(x[r]), float(y[r]), None if src[r] < 0 else float(time[offset[k] + src[r]]))
+                    for r in range(offset[k], offset[k + 1])] for k, i in enumerate(ids)}
+    finally:
+        ds.close()
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_windows_reproduce_the_whole_release_trajectory_by_trajectory(tmp_path, seed):
+    records = random_tree_rows(seed)
+    _, whole_out, whole_manifest = build(tmp_path / "whole", records)
+    cuts = [None, "2020-01-01T10:00:00", "2020-01-01T20:00:00", "2020-01-02T08:00:00", None]
+    stitched, links = {}, 0
+    for k in range(len(cuts) - 1):
+        _, out, manifest = build(tmp_path / f"w{k}", records, window_start=cuts[k], window_end=cuts[k + 1])   # validated against the source
+        links += manifest["totals"]["displacements"]
+        for traj, rows_ in trajectories_of(out).items():
+            for time, x, y, source in rows_:
+                # joining files: one row per (trajectory, time), the one with a displacement where there are two
+                previous = stitched.get((traj, time))
+                assert previous is None or previous[:2] == (x, y)
+                if previous is None or (previous[2] is None and source is not None):
+                    stitched[(traj, time)] = (x, y, source)
+    assert links == whole_manifest["totals"]["displacements"]
+    whole = {(traj, r[0]): r[1:] for traj, rows_ in trajectories_of(whole_out).items() for r in rows_}
+    assert stitched == whole
+
+
+def test_validation_detects_a_wrong_carried_in_row(tmp_path):
+    source, out, manifest = build_window(tmp_path, start="2020-01-01T06:00:00")
+    path = out / manifest["files"][0]["file"]
+    ds = netCDF4.Dataset(path, "a")
+    ds["x_m"][1] = ds["x_m"][1] + 5.0                                            # the carried-in a2 of trajectory 5
+    ds.close()
+    manifest["files"][0]["sha256"] = publish.sha256(path)
+    (out / "manifest.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="differ from the source"):
+        publish.validate(source, out, 1)
