@@ -69,6 +69,21 @@ def refield(
     """The stored field's grid re-estimated from its matches with the current node rule
     (composition-time counterpart of ``estimate_field``, folds rejected as at matching)."""
     query = baseline.source_xy_m
+    if config.strong_match_score is not None and config.strong_match_score <= 0.0:
+        # Every match is strong, so the first pass is the plain node rule the stored field
+        # was estimated with: nodes available in the stored field keep their estimate and
+        # only the others (failed, or rejected as folds) are estimated again. Same result as
+        # the full path below, at a fraction of the cost.
+        values = {name: getattr(baseline, name).copy() for name in (
+            "displacement_m", "available", "selected_matches", "candidate_matches",
+            "support_radius_m", "maximum_residual_m")}
+        redo = np.flatnonzero(~baseline.available)
+        if len(redo) and len(matches):
+            update = _strong_first_estimates(matches, query[redo], config)
+            for name in values:
+                values[name][redo] = update[name]
+        return reject_folds(DisplacementField(**{**baseline.__dict__, **values}),
+                            config.maximum_triangle_edge_m)[0]
     if config.strong_match_score is None:
         estimates = estimate_queries(matches, query, config)
     else:

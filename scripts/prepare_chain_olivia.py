@@ -6,7 +6,7 @@ Writes ``control/catalogue.json`` and ``control/config.json`` under the run root
 planning on ice cells (land and AMSR2 ASI open water dropped) with backups for pairs
 longer than 30 h and for cells within 10 km/day times the interval of the target's edge,
 the OSI-SAF tile gate, land (OSM inland distance) plus ASI point
-open-water exclusion, composition with gap filling and shear point estimates, new points
+open-water exclusion, composition with the gated node fallback (refield), gap filling and shear point estimates, new points
 seeded 3 km from existing ones, and young duplicate trajectories (within 250 m, at most
 48 h old, never in an image with the survivor) merged. Matching ignores the scenes'
 band-2 land mask (land comes from the OSM raster). Primary pair products go to a shared
@@ -234,6 +234,13 @@ def run_config(arguments, catalogue, run_root):
             "maximum_neighbour_distance_m": 6000.0,
             "agreement_distance_m": 1000.0,
             "maximum_triangle_edge_m": 6400.0,
+            # Gated fallback, applied at composition from the stored matches (docs/field_rule_decision.md):
+            # nodes the plain rule cannot estimate get 24 nearest matches with 10 agreeing within 500 m.
+            "refield": True,
+            "strong_match_score": 0.0,
+            "fallback_neighbour_count": 24,
+            "fallback_minimum_agreeing_matches": 10,
+            "fallback_agreement_distance_m": 500.0,
             "gap_fill_rigid_edge_m": 12800.0,
             "gap_fill_rigid_spread_m": 300.0,
             "gap_fill_point_neighbour_count": 12,

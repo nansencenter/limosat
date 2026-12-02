@@ -62,6 +62,22 @@ The tile-level OSI SAF open-water gate is unchanged. On a Fram Strait week
 (1-7 March 2020) this removed all 1,264 land or open-water positions (0.3 %)
 while ice cell-days fell by 0.04 %.
 
+## Gated node fallback (refield, production on)
+
+`field.refield` re-estimates every pair's field at composition from its stored matches,
+on the stored 4 km grid, with the current node rule. Stored products are always matched
+with the plain rule (`FieldConfig.matching_view()`), so refield and its settings are not
+in the matching fingerprint and one pair store serves every field rule without
+rematching. It needs retained matches.
+
+Production: `strong_match_score 0`, `fallback_neighbour_count 24`,
+`fallback_minimum_agreeing_matches 10`, `fallback_agreement_distance_m 500`. Nodes the
+plain rule (12 nearest within 6 km, 8 agreeing within 1 km) can estimate keep that
+estimate; the others get the 24 nearest matches with 10 agreeing within 500 m; folds are
+then rejected as at matching. With a strong score of 0 only the unavailable nodes are
+re-estimated; a larger score re-estimates every node. The choice, the evidence and the
+alternatives that were not adopted are in `docs/field_rule_decision.md`.
+
 ## Gap filling and shear point estimates
 
 Both act during composition only and are not in the matching fingerprint; both

@@ -76,3 +76,26 @@ def test_refield_requires_retained_matches(tmp_path):
     with pytest.raises(ValueError, match="refield requires retain_pair_matches"):
         RunConfig("run", "c", "d", str(tmp_path), retain_pair_matches=False,
                   field=FieldConfig(refield=True))
+
+
+def test_refield_with_a_strong_score_re_estimates_every_node():
+    matches = _matches(3)
+    config = FieldConfig(**{**GATED, "strong_match_score": 0.5})
+    baseline = _stored_field(matches)
+    expected, _ = reject_folds(
+        DisplacementField(**{**baseline.__dict__, **_strong_first_estimates(
+            matches, baseline.source_xy_m, config)}),
+        config.maximum_triangle_edge_m,
+    )
+    result = refield(baseline, matches, config)
+    np.testing.assert_array_equal(result.available, expected.available)
+    np.testing.assert_array_equal(result.displacement_m, expected.displacement_m)
+
+
+def test_refield_without_matches_keeps_the_stored_field():
+    matches = _matches(4)
+    baseline = _stored_field(matches)
+    empty = MotionMatches(np.empty((0, 2)), np.empty((0, 2)), np.empty(0),
+                          np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32))
+    result = refield(baseline, empty, FieldConfig(**GATED))
+    np.testing.assert_array_equal(result.available, baseline.available)
