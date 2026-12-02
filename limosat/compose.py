@@ -16,7 +16,7 @@ import pyarrow.parquet as pq
 
 from .catalog import load_catalogue
 from .config import RunConfig
-from .field import field_edge_with_fallback
+from .field import field_edge_with_fallback, refield
 from .imagery import pass_pixel_validity_factory
 from .surface import seed_filter_factory, surface_gate, surface_validity_factory
 from .pair_products import PAIR_PRODUCT_SCHEMA_VERSION, PairProductStore
@@ -87,6 +87,11 @@ def compose_primary(
         return executor.submit(_sample_pair, pair, identities, queries)
 
     def nodes(pair_id):
+        if config.field.refield:
+            # The nodes of the re-estimated field (reads the matches too).
+            result = products.load(by_pair_id[pair_id].pair).result
+            field = refield(result.field, result.matches, config.field)
+            return field.source_xy_m[field.available]
         return products.field_nodes(by_pair_id[pair_id].pair)
 
     point_schema = _point_schema(pa, config)
@@ -292,7 +297,10 @@ def _sample_pair(pair, identities, queries):
     product = state["products"].load(pair)
     if product is None:
         raise RuntimeError(f"primary pair product is missing: {pair.pair_id}")
-    edge = field_edge_with_fallback(product.result.field, product.result.matches, config.field)
+    field = product.result.field
+    if config.field.refield:
+        field = refield(field, product.result.matches, config.field)
+    edge = field_edge_with_fallback(field, product.result.matches, config.field)
     samples = sample_edge(edge, identities, queries, config.field)
     return replace(samples, product=(product.sha256, product.content_sha256,
                                      product.producer_implementation_sha256))

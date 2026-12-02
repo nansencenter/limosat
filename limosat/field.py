@@ -63,6 +63,20 @@ def estimate_field(
     )
 
 
+def refield(
+    baseline: DisplacementField, matches: MotionMatches, config: FieldConfig
+) -> DisplacementField:
+    """The stored field's grid re-estimated from its matches with the current node rule
+    (composition-time counterpart of ``estimate_field``, folds rejected as at matching)."""
+    query = baseline.source_xy_m
+    if config.strong_match_score is None:
+        estimates = estimate_queries(matches, query, config)
+    else:
+        estimates = _strong_first_estimates(matches, query, config)
+    field = DisplacementField(**{**baseline.__dict__, **estimates})
+    return reject_folds(field, config.maximum_triangle_edge_m)[0]
+
+
 def _strong_first_estimates(
     matches: MotionMatches, query: np.ndarray, config: FieldConfig
 ) -> dict[str, np.ndarray]:

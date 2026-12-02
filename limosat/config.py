@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import asdict, dataclass, field as dataclass_field, fields
+from dataclasses import asdict, dataclass, field as dataclass_field, fields, replace
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
@@ -164,6 +164,12 @@ class FieldConfig:
     # Off by default since October 2026: at MOSAiC and Beaufort buoys the points it
     # adds were 2-3x less accurate than measured nodes at the same lags.
     missing_node_fallback: bool = False
+    # Re-estimate every pair's field at composition from its stored matches, with the
+    # current node rule, strong_match_score and fallback_* settings, on the stored grid.
+    # Those settings then describe composition only: stored products are matched with the
+    # plain node rule, so one pair store serves every field rule (no rematching). Needs
+    # retain_pair_matches. Compare: missing_node_fallback only adds nodes to a baseline.
+    refield: bool = False
     # Composition-time gap filling, used only where a point has no usable triangle
     # (off by default; field.py fill_gaps). Rigid: accept a triangle of accepted
     # nodes with edges up to gap_fill_rigid_edge_m when its node displacements
@@ -193,15 +199,26 @@ class FieldConfig:
     # 0.0117 /day, 4-8 km 0.0079 -> 0.0072 /day.
     shear_point_estimates: bool = False
 
+    def matching_view(self) -> "FieldConfig":
+        """The settings that estimate a pair's stored field: with ``refield`` the node
+        rule is plain (strong-first and fallback settings apply at composition only)."""
+        if not self.refield:
+            return self
+        return replace(self, strong_match_score=None, fallback_neighbour_count=None,
+                       fallback_minimum_agreeing_matches=None,
+                       fallback_agreement_distance_m=None)
+
     def __post_init__(self) -> None:
         _require_positive({
             key: value for key, value in asdict(self).items()
-            if key not in ("missing_node_fallback", "shear_point_estimates", "strong_match_score") and value is not None
+            if key not in ("missing_node_fallback", "shear_point_estimates", "strong_match_score", "refield") and value is not None
         })
         if not isinstance(self.missing_node_fallback, bool):
             raise ValueError("missing_node_fallback must be a boolean")
         if not isinstance(self.shear_point_estimates, bool):
             raise ValueError("shear_point_estimates must be a boolean")
+        if not isinstance(self.refield, bool):
+            raise ValueError("refield must be a boolean")
         if self.shear_point_estimates and self.gap_fill_point_neighbour_count is None:
             raise ValueError("shear_point_estimates requires the gap_fill_point_* settings")
         if self.minimum_agreeing_matches > self.neighbour_count:
@@ -473,6 +490,8 @@ class RunConfig:
             raise ValueError("point-local gap filling requires retain_pair_matches")
         if self.field.missing_node_fallback and not self.retain_pair_matches:
             raise ValueError("missing_node_fallback requires retain_pair_matches")
+        if self.field.refield and not self.retain_pair_matches:
+            raise ValueError("refield requires retain_pair_matches")
         if self.field.shear_point_estimates and not self.retain_pair_matches:
             raise ValueError("shear_point_estimates requires retain_pair_matches")
 

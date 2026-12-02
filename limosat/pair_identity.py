@@ -78,7 +78,7 @@ EXCLUDED_SETTINGS = {
         "prefix_cuda_graph", "cuda_graph_warmup_batches",
     ),
     "field": (
-        "missing_node_fallback", "gap_fill_rigid_edge_m", "gap_fill_rigid_spread_m",
+        "missing_node_fallback", "refield", "gap_fill_rigid_edge_m", "gap_fill_rigid_spread_m",
         "gap_fill_point_neighbour_count", "gap_fill_point_minimum_agreeing_matches",
         "gap_fill_point_neighbour_distance_m", "gap_fill_point_agreement_distance_m",
         "shear_point_estimates",
@@ -101,6 +101,7 @@ EXCLUDED_SETTINGS = {
 def matching_settings(config) -> dict:
     """The configuration values a pair product depends on."""
     values = asdict(config)
+    values["field"] = asdict(config.field.matching_view())
     settings = {"analysis_epsg": values["analysis_epsg"]}
     for section, names in MATCHING_SETTINGS.items():
         settings[section] = {name: values[section][name] for name in names}

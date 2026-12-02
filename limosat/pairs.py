@@ -462,7 +462,7 @@ class PairProcessor:
                     if len(batch) and not region.grid and not masked
                 ])
                 primary_field, primary_rejected = reject_folds(
-                    estimate_field(primary, pair, domain, self.config.field), edge
+                    estimate_field(primary, pair, domain, self.config.field.matching_view()), edge
                 )
                 gate_counts["layout_primary_nodes"] = int(primary_field.available.sum())
                 # All matches are needed only where the primary field is missing;
@@ -475,11 +475,11 @@ class PairProcessor:
                 rejected = np.union1d(primary_rejected, merge_rejected)
             else:
                 field, rejected = reject_folds(
-                    estimate_field(matches, pair, domain, self.config.field), edge
+                    estimate_field(matches, pair, domain, self.config.field.matching_view()), edge
                 )
             gate_counts["layout_nodes"] = int(field.available.sum())
         else:
-            field = estimate_field(matches, pair, domain, self.config.field)
+            field = estimate_field(matches, pair, domain, self.config.field.matching_view())
             field, rejected = reject_folds(field, edge)
         field_seconds = time.perf_counter() - field_at
         return _HypothesisResult(
