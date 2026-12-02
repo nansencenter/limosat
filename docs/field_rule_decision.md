@@ -22,6 +22,17 @@ track 2.06 -> 2.26 d. In July and March it cut losses by 4-7 % at the same accur
 less accurate than the nodes the plain rule finds (median 217 m, 19 % over 500 m at buoys, against about
 100 m and 15 % for shared steps) but there are few of them (31 steps in the August buoy sample).
 
+## Cost of refield at composition
+
+Measured on the August 2020 two-week window (5,382 primary pairs, 16 CPUs): composition took 5.5 min
+without refield, 81 min with the first implementation (every node of every pair re-estimated, twice), and
+24.5 min with the shortcut used now (only nodes the stored field lacks are re-estimated). The shortcut gives
+identical output (5,228,328 trajectory points, all positions and states identical). The remaining overhead
+is about 0.2 s of wall time per pair, so roughly +3 h for a four-month composition and +90 h for ten years
+(linear extrapolation, not measured). The nodes are still estimated twice (once for the new-seed nodes,
+once for sampling); sharing that, and skipping the plain first pass for nodes that failed it, are the
+next savings if composition time matters at decade scale.
+
 ## What was tested and not adopted
 
 | option | result in August | why not |
