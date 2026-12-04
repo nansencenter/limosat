@@ -151,8 +151,12 @@ class TargetPixelValidity:
         self, path: str | Path, analysis_epsg: int = 3413, invalid_from: int = 2
     ) -> None:
         self.transform = scene_transform(path, analysis_epsg)
+        # Bit-packed along rows: a stitched pass is ~1e9 pixels, and up to 64 masks are cached.
         with rasterio.open(path) as dataset:
-            self.mask = dataset.read(2) < invalid_from if dataset.count >= 2 else None
+            self.mask = (
+                np.packbits(dataset.read(2) < invalid_from, axis=1)
+                if dataset.count >= 2 else None
+            )
 
     def __call__(self, xy_m: np.ndarray) -> np.ndarray:
         xy = np.asarray(xy_m, dtype=np.float64)
@@ -166,10 +170,9 @@ class TargetPixelValidity:
         )
         if self.mask is not None and np.any(inside):
             indices = np.flatnonzero(inside)
-            inside[indices] = self.mask[
-                np.rint(rows[indices]).astype(np.int64),
-                np.rint(columns[indices]).astype(np.int64),
-            ]
+            row = np.rint(rows[indices]).astype(np.int64)
+            column = np.rint(columns[indices]).astype(np.int64)
+            inside[indices] = (self.mask[row, column >> 3] >> (7 - (column & 7))) & 1
         return inside
 
 
