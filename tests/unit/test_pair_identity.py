@@ -35,7 +35,7 @@ MATCHING_MODULES = (
     "efficientloftr.py", "field.py", "imagery.py", "models.py", "pairs.py",
     "routing.py", "surface.py", "tile_gates.py",
 )
-MATCHING_MODULES_SHA256 = "bc007f97870fa8deab6ceb4c3dafc863b915f79835fd352577625e1fcbaf2ce7"
+MATCHING_MODULES_SHA256 = "0f41a8fd8cd1ce295e9e2c96e00bad44cad5f109e0c260d42d40527b5466aab5"
 
 
 def test_every_configuration_setting_is_classified_for_pair_identity():
