@@ -31,14 +31,13 @@ GRID = np.array(
 )
 
 
-def config(tmp_path, *, retain_matches=True):
+def config(tmp_path):
     return RunConfig(
         run_id="staged-run",
         catalogue=str(tmp_path / "catalogue.csv"),
         database=str(tmp_path / "state.sqlite"),
         output_directory=str(tmp_path / "products"),
         pair_product_directory=str(tmp_path / "work" / "pairs"),
-        retain_pair_matches=retain_matches,
         field=FieldConfig(
             grid_spacing_m=1_000.0,
             neighbour_count=4,
@@ -46,9 +45,9 @@ def config(tmp_path, *, retain_matches=True):
             maximum_neighbour_distance_m=2_000.0,
             agreement_distance_m=100.0,
             maximum_triangle_edge_m=1_500.0,
-            missing_node_fallback=retain_matches,
         ),
-        routing=RoutingConfig(coarse_matching=False, initial="same_center"),
+        routing=RoutingConfig(next_observation_backup_after_hours=None,
+                              next_observation_edge_drift_m_per_day=None),
     )
 
 
@@ -253,16 +252,6 @@ def test_batched_pair_workers_and_composition_match_a_single_machine_run(tmp_pat
     report = RunStages(single, images, Processor()).run_all()
     assert report["computed_pairs"] == 2
     assert _rows(report["trajectory_points"]) == points
-
-
-def test_field_only_worker_product_preserves_match_count(tmp_path):
-    cfg = config(tmp_path, retain_matches=False)
-    stages = RunStages(cfg, catalogue(tmp_path), Processor())
-    stages.prepare()
-    stages.process_pairs()
-    for pair in catalogue(tmp_path).adjacent_pairs("component"):
-        product = stages.pair_products.load(pair)
-        assert product.match_count == 1 and not len(product.result.matches)
 
 
 def test_default_pair_product_path_is_database_specific(tmp_path):

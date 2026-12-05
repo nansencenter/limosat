@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from limosat.config import load_config
+from limosat.config import FieldConfig, load_config
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "prepare_chain_olivia.py"
 SPEC = importlib.util.spec_from_file_location("prepare_chain_olivia", SCRIPT)
@@ -83,10 +83,8 @@ def test_prepared_configuration_is_the_chosen_method(tmp_path):
     assert config.routing.next_observation_minimum_cells == 25
     assert config.routing.next_observation_edge_drift_m_per_day == 10_000.0
     assert config.routing.require_orbit_metadata is True
-    assert config.field.gap_filling and config.field.shear_point_estimates
-    assert config.field.refield is True
-    assert (config.field.strong_match_score, config.field.fallback_neighbour_count,
-            config.field.fallback_minimum_agreeing_matches, config.field.fallback_agreement_distance_m) == (0.0, 24, 10, 500.0)
+    assert config.field == FieldConfig()  # the code's defaults are the method
+    assert config.matcher.scene_mask_invalid_from == 3
     assert config.trajectories.new_point_exclusion_radius_m == 3_000.0
     assert config.trajectories.merge_radius_m == 250.0
     assert config.trajectories.merge_maximum_younger_age_hours == 48.0

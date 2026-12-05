@@ -62,57 +62,43 @@ The tile-level OSI SAF open-water gate is unchanged. On a Fram Strait week
 (1-7 March 2020) this removed all 1,264 land or open-water positions (0.3 %)
 while ice cell-days fell by 0.04 %.
 
-## Gated node fallback (refield, production on)
+## Node fallback at composition (refield)
 
-`field.refield` re-estimates every pair's field at composition from its stored matches,
-on the stored 4 km grid, with the current node rule. Stored products are always matched
-with the plain rule (`FieldConfig.matching_view()`), so refield and its settings are not
-in the matching fingerprint and one pair store serves every field rule without
-rematching. It needs retained matches.
+Pair products always keep their matches. At composition every pair's stored field is
+re-estimated where the plain node rule (12 nearest within 6 km, 8 agreeing within 1 km)
+failed: those nodes get the 24 nearest matches with 10 agreeing within 500 m
+(`fallback_*`); folds are then rejected as at matching. Nodes the plain rule estimated
+keep their stored values. The fallback settings act at composition only, so they are
+not in the matching fingerprint and one pair store serves any fallback rule without
+rematching. The choice and the evidence are in `docs/field_rule_decision.md`.
 
-Production: `strong_match_score 0`, `fallback_neighbour_count 24`,
-`fallback_minimum_agreeing_matches 10`, `fallback_agreement_distance_m 500`. Nodes the
-plain rule (12 nearest within 6 km, 8 agreeing within 1 km) can estimate keep that
-estimate; the others get the 24 nearest matches with 10 agreeing within 500 m; folds are
-then rejected as at matching. With a strong score of 0 only the unavailable nodes are
-re-estimated; a larger score re-estimates every node. The choice, the evidence and the
-alternatives that were not adopted are in `docs/field_rule_decision.md`.
+## Point samples: shear estimates and gap filling
 
-## Gap filling and shear point estimates
+Also composition-only and outside the matching fingerprint. A point is normally moved
+by linear interpolation between three 4 km nodes, which blends the two sides of a lead
+or shear line running between them. Where those nodes disagree by more than the point's
+own point-local estimate (12 matches within 3 km, 8 agreeing within 500 m, `point_*`)
+disagrees with its matches, that estimate is used instead. On the January-April 2020
+stored pairs the p90 displacement error at MOSAiC and IABP buoys fell from 152 to 124 m.
 
-Both act during composition only and are not in the matching fingerprint; both
-need retained matches (`retain_pair_matches: true`).
+A point with no usable triangle first gets its own point-local estimate, then a rigid
+triangle of accepted nodes up to `rigid_bridge_edge_m` (12.8 km) apart whose
+displacements differ by at most `rigid_bridge_spread_m` (300 m). On the January 2020
+test week lost tracks fell 5.9 %; over MOSAiC January-April 2020 13 %; at MOSAiC buoys
+the added samples had median errors of 56-61 m against 47-51 m for ordinary samples.
 
-Gap filling (`field.gap_fill_*`) applies where a point has no usable triangle:
-first a rigid triangle of accepted nodes up to `gap_fill_rigid_edge_m` apart whose
-displacements differ by at most `gap_fill_rigid_spread_m`, then the point's own raw
-matches under the node rule with the `gap_fill_point_*` settings (point-local
-consensus). Production: 12.8 km / 300 m and 12 matches within 3 km, 8 agreeing
-within 500 m. On the January 2020 test week lost tracks fell 5.9 %; over MOSAiC
-January-April 2020 13 %; at MOSAiC buoys the added samples had median errors of
-56-61 m against 47-51 m for ordinary samples.
+A missing-node fallback (interpolating from more distant nodes) was tried and removed:
+at MOSAiC and Beaufort buoys its points were 2-3x less accurate than measured nodes.
 
-Shear point estimates (`field.shear_point_estimates`, production on): a point is
-normally moved by linear interpolation between three 4 km nodes, which blends the
-two sides of a lead or shear line running between them. Where those nodes disagree
-by more than the point's own point-local estimate disagrees with its matches, that
-estimate is used instead; points without a sample get their own estimate before any
-rigid-triangle bridge. On the January-April 2020 stored pairs the p90 displacement
-error at MOSAiC and IABP buoys fell from 152 to 124 m.
+## Merging duplicate trajectories
 
-The missing-node fallback (`field.missing_node_fallback`) is off: at MOSAiC and
-Beaufort buoys the points it adds were 2-3x less accurate than measured nodes.
-
-## Merging duplicate trajectories (optional, off)
-
-With `trajectories.merge_radius_m` set, when positions of two or more trajectories
+With `trajectories.merge_radius_m` (default 250 m; null turns merging off), when positions of two or more trajectories
 in one image lie within that distance (chained), only the one with the longest
 history continues (then more selected matches, lower residual, identity); the others
 end there and are recorded in `trajectory-merges-v1.parquet`. With
-`merge_maximum_younger_age_hours` only young duplicates are merged: a trajectory is
-ended only if it is at most that old and was never positioned in the same image as
-its survivor. `scripts/prepare_chain_olivia.py --merge-radius-m 250
---merge-maximum-younger-age-hours 48` turns this on.
+`merge_maximum_younger_age_hours` (default 48 h) only young duplicates are merged: a
+trajectory is ended only if it is at most that old and was never positioned in the same
+image as its survivor.
 
 ## Initial QC policy
 

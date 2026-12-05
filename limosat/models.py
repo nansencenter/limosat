@@ -149,25 +149,8 @@ class PairResult:
 @dataclass(frozen=True)
 class FieldEdge:
     field: DisplacementField
-    fallback_field: DisplacementField | None = None
-    # Raw matches kept for point-local estimates: those near the field's gaps for gap
-    # filling, or every match when shear point estimates are on (field.gap_matches).
-    gap_matches: MotionMatches | None = None
-
-    def __post_init__(self) -> None:
-        if self.fallback_field is not None:
-            fallback = self.fallback_field
-            baseline = self.field
-            if (
-                fallback.pair_id != baseline.pair_id
-                or not np.array_equal(fallback.source_xy_m, baseline.source_xy_m)
-                or not np.all(fallback.available[baseline.available])
-                or not np.array_equal(
-                    fallback.displacement_m[baseline.available],
-                    baseline.displacement_m[baseline.available],
-                )
-            ):
-                raise ValueError("fallback field must preserve baseline support")
+    # Raw matches for point-local estimates (field.sample_points), without tile indices.
+    matches: MotionMatches | None = None
 
     @property
     def source_image_id(self) -> str:

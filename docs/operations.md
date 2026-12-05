@@ -121,71 +121,33 @@ speed. A phase response below `phase_correlation_minimum_response` evaluates
 both the phase-shifted and zero-shift same-centre hypotheses. The result with
 the most available fold-gated field cells wins, followed by spatial tile
 support, agreeing matches, residual, and stable phase preference. All matcher
-calls and both candidate-support counts are recorded. With
-`phase_correlation_failure: same_center`, insufficient coarse support falls
-back to zero initial shift; `error` instead fails the image pair.
+calls and both candidate-support counts are recorded. Insufficient coarse
+support falls back to zero initial shift.
 
 Coarse routing places a 320 m/pixel window (163.84 km) on each 35.84 km fine
-tile by default (`coarse_window_stride: 1`). With `coarse_window_stride: 3`,
-one coarse window serves the 3 x 3 fine tiles nearest its centre: each tile
-takes the local median of that window's matches within its own support radius,
-which stays inside the window core. A tile without local support in a window
-that did measure motion is retried with its own centred window, because an
-off-centre tile tolerates less shift error. On 30 random March 2020 primary
-pairs this used 3.1x fewer coarse matcher tiles and ran 1.5x faster per pair
-(shared GPU), with 0.2% fewer field nodes and a refined-tile share of 0.430
-versus 0.427. Field differences (median 13 m at common nodes) were about twice
-those from a small change of the per-tile shift (34 km instead of 35.84 km
-support radius, 5 m), so the setting changes results slightly and is opt-in.
-Stride 1 reproduces earlier products exactly and keeps their configuration
-identity.
+tile. The coarse pass is required. With it switched off (October 2026 test),
+field nodes fell 6.8-7.7% on 39 August 2026 pairs and 4.2% on 30 random March
+2020 pairs; 20-23 of the August pairs lost over 3%, some their whole field.
+Losses grow with elapsed time (August: 2% within 24 h, 13% at 24-48 h, 69%
+beyond 48 h), where one pair-wide translation cannot place every tile.
 
-The coarse pass is required. With it switched off (October 2026 test), field
-nodes fell 6.8-7.7% on 39 August 2026 pairs and 4.2% on 30 random March 2020
-pairs; 20-23 of the August pairs lost over 3%, some their whole field. Losses
-grow with elapsed time (August: 2% within 24 h, 13% at 24-48 h, 69% beyond
-48 h), where one pair-wide translation cannot place every tile, although it
-saves 35-57% of matcher tiles.
+Fine tile cores do not overlap, so each location is matched in one tile per
+pair. Options tried and removed from the code (December 2026), with what they
+showed:
 
-Fine tile cores do not overlap by default, so each location is matched in one
-tile per pair. Most failed tiles are partial target windows: a textured source
-facing a mostly invalid target returns no confident matches (October 2026 tile
-census, March 2020). Three opt-in settings address this, independent of tile size:
+- Shared coarse windows (one window per 3 x 3 fine tiles): 3.1x fewer coarse
+  tiles, 1.5x faster, 0.2% fewer nodes.
+- Layered tile layouts (a half-core offset grid, masked re-matching of partly
+  invalid targets, 160 m dedup, primary-first merge): +4.6% nodes on random
+  pairs and +24.5% on Chukchi/ESS stress pairs, at 1.65-1.9x matcher tiles and
+  1.6x pair time; buoy medians unchanged (44 versus 45 m).
+- Pair-cached sampling (`pair_cache`): 30-48% less sampling time, but moved 2%
+  of nodes.
+- Masked coarse windows, per-tile contrast stretch and a coarse confidence
+  threshold: no gain.
 
-- `tile_grid_offsets: [[0, 0], [0.5, 0.5]]` adds a grid shifted by half a core
-  diagonally. Coarse windows follow the primary grid; the extra tiles take
-  their shift from the pooled coarse matches, so no coarse matching is added.
-- `masked_rematch_target_valid_fraction: 0.5` re-matches a tile whose target
-  window is under 50% valid with the source blanked where the aligned target
-  is invalid, and keeps both results.
-- Overlapping matches keep one match per `layout_dedup_m` (160 m) source bin
-  before the field, so duplicates cannot inflate the agreement rule. The
-  displacement difference between co-located matches is recorded as
-  `layout_colocated_difference_*` (median 15 m, 0.3-0.5% over 1 km).
-  `layout_field_merge: primary_first` keeps every primary-grid node and fills
-  only its gaps; folds created by added nodes remove added nodes first.
-
-On 30 random and 20 Chukchi/ESS stress primary pairs (A100) the first two
-settings added 4.6% and 24.5% field nodes (3.7% and 17.9% after the
-missing-node fallback) at 1.65-1.9x matcher tiles and 1.6x pair time, and
-recovered 48% of ORB-consistent no-measurement endings on the stress pairs.
-In the preceding experiment IABP buoy medians at common nodes were unchanged
-(44 versus 45 m). Changing
-the tile size alone (384 or 640 px) changed nodes by -2.4 to +2.9%, while the
-layered layout gained 18.6-20.3% on the stress pairs at all three sizes.
-
-`tile_sampling: pair_cache` resamples each scene once per 1024-pixel lattice
-block and crops tiles from the blocks; target windows snap to the pixel lattice
-(at most half a pixel). It cut sampling time by 30-48% and layered pair time
-from 1.6x to 1.3x, but moves about 2% of nodes (median 32 m at common nodes)
-because the matcher sees slightly shifted windows, so it is a separate opt-in.
-The primary-first merge re-estimates only the nodes the primary field lacks
-(identical values; under 0.1% of nodes differ through fold handling), which cut
-layered field time by 14-34%. Masking partial coarse windows was tested and not
-adopted: it raised the share of refined coarse windows (S 16% to 33%) but not
-field nodes (-0.5 to +0.9%), at 60-90% more coarse matcher tiles. Matcher
-timings above are A100; on newer GPUs sampling and field estimation take a
-larger share, which favours `pair_cache` and fewer, larger tiles.
+Stitching the frames of a pass into one image (`scripts/stitched_pass_trial/`)
+is the current alternative for frame seams.
 
 Inference tiles cover the source footprint intersected with the target
 footprint buffered by the elapsed-time physical displacement limit. A validity

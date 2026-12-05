@@ -13,7 +13,6 @@ from limosat import (
     RoutingConfig,
     RunConfig,
     load_catalogue,
-    load_config,
 )
 
 
@@ -87,32 +86,17 @@ def test_global_planning_defaults_are_explicit():
     field = FieldConfig()
     assert field.grid_spacing_m == 4_000.0
     assert field.maximum_triangle_edge_m == 6_400.0
-    assert field.missing_node_fallback is False
+    assert (field.fallback_neighbour_count, field.fallback_minimum_agreeing_matches,
+            field.fallback_agreement_distance_m) == (24, 10, 500.0)
     assert routing.planning_grid_spacing_m == 4_000.0
     assert routing.candidate_minimum_elapsed_hours == 1.0
     assert routing.candidate_maximum_elapsed_hours == 96.0
     assert routing.candidate_minimum_overlap_fraction == 0.05
     assert routing.candidate_minimum_overlap_area_m2 == 1_024_000_000.0
-    assert routing.phase_correlation_failure == "same_center"
     assert routing.phase_correlation_minimum_response == 0.05
     assert routing.next_observation_minimum_cells == 25
     with pytest.raises(ValueError, match="planning_grid_spacing_m"):
         RoutingConfig(planning_grid_spacing_m=0)
-    assert RunConfig("run", "catalogue", "database", "output").retain_pair_matches is True
-    assert RunConfig("run", "catalogue", "database", "output").field.missing_node_fallback is False
-    assert RunConfig(
-        "run", "catalogue", "database", "output",
-        field=FieldConfig(missing_node_fallback=True),
-    ).to_dict()["field"]["missing_node_fallback"] is True
-    assert RunConfig(
-        "run", "catalogue", "database", "output",
-        field=FieldConfig(missing_node_fallback=False),
-        retain_pair_matches=False,
-    ).to_dict()["retain_pair_matches"] is False
-    with pytest.raises(ValueError, match="requires retain_pair_matches"):
-        RunConfig("run", "catalogue", "database", "output",
-                  field=FieldConfig(missing_node_fallback=True),
-                  retain_pair_matches=False)
     with pytest.raises(ValueError, match="pair_workers"):
         RunConfig("run", "catalogue", "database", "output", pair_workers=0)
 
@@ -125,34 +109,6 @@ def test_global_planning_defaults_are_explicit():
             pair_workers=2,
             matcher=MatcherConfig(device="cuda"),
         )
-
-
-def test_enabled_fallback_config_round_trips(tmp_path):
-    config = RunConfig(
-        "run", str(tmp_path / "catalogue"), str(tmp_path / "database"),
-        str(tmp_path / "output"), field=FieldConfig(missing_node_fallback=True),
-    )
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(config.to_dict()), encoding="utf-8")
-
-    loaded = load_config(path)
-
-    assert loaded.field.missing_node_fallback is True
-    assert loaded.retain_pair_matches is True
-    assert loaded.sha256 == config.sha256
-
-
-def test_partial_field_config_uses_fallback_default_off(tmp_path):
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps({
-        "run_id": "run", "catalogue": "catalogue", "database": "database",
-        "output_directory": "output", "field": {"grid_spacing_m": 4_000.0},
-    }), encoding="utf-8")
-
-    loaded = load_config(path)
-
-    assert loaded.field.missing_node_fallback is False
-    assert loaded.retain_pair_matches is True
 
 
 def test_catalogue_infers_sentinel_platform_and_absolute_orbit(tmp_path):
@@ -206,3 +162,25 @@ def test_catalogue_accepts_production_stac_properties(tmp_path):
     assert record.image_id == name
     assert record.platform == "S1B"
     assert record.absolute_orbit == 20_959
+
+
+def test_configurations_of_removed_options_load_when_they_describe_the_kept_method(tmp_path):
+    import json
+    from limosat.config import load_config
+    values = {
+        "run_id": "run", "catalogue": "c", "database": "d", "output_directory": "o",
+        "retain_pair_matches": True,
+        "matcher": {"tile_grid_offsets": [[0.0, 0.0]], "tile_sampling": "per_tile", "tile_contrast": "scene"},
+        "field": {"refield": True, "strong_match_score": 0.0, "shear_point_estimates": True,
+                  "gap_fill_point_neighbour_count": 16, "gap_fill_rigid_edge_m": 10_000.0},
+        "routing": {"mode": "sequential_local", "coarse_matching": True, "coarse_window_stride": 1},
+    }
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(values))
+    config = load_config(path)
+    assert config.field.point_neighbour_count == 16
+    assert config.field.rigid_bridge_edge_m == 10_000.0
+    values["matcher"]["tile_grid_offsets"] = [[0.0, 0.0], [0.5, 0.5]]
+    path.write_text(json.dumps(values))
+    with pytest.raises(ValueError, match="removed method"):
+        load_config(path)

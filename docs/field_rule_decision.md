@@ -13,7 +13,7 @@ or the matcher settings recover coverage without losing accuracy?
 
 ## Decision
 
-**Adopt the gated fallback** as the production node rule, applied at composition (`field.refield`, see
+**Adopt the gated fallback** as the production node rule, applied at composition (`refield` in `limosat/field.py`, see
 `docs/composition.md`): nodes the plain rule cannot estimate take the 24 nearest matches with 10 agreeing
 within 500 m. It needs no new matching and does not change the pair fingerprint.
 

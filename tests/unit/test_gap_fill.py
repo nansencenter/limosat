@@ -1,25 +1,13 @@
-from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pytest
 
-from limosat.config import FieldConfig, RunConfig
-from limosat.field import (
-    estimate_points,
-    estimate_queries,
-    gap_matches,
-    sample_field,
-    sample_field_with_fallback,
-)
+from limosat.config import FieldConfig
+from limosat.field import estimate_points, estimate_queries, sample_field
 from limosat.models import DisplacementField, MotionMatches
 
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)
-GAP_FILL = dict(
-    gap_fill_rigid_edge_m=12_800.0, gap_fill_rigid_spread_m=300.0,
-    gap_fill_point_neighbour_count=12, gap_fill_point_minimum_agreeing_matches=8,
-    gap_fill_point_neighbour_distance_m=3_000.0, gap_fill_point_agreement_distance_m=500.0,
-)
 
 
 def _matches(seed=0, count=6_000, extent=40_000.0, shear_x=None):
@@ -66,13 +54,13 @@ def test_point_estimates_match_the_node_rule():
 
 
 def test_rigid_triangles_bridge_holes_in_uniform_ice_only():
-    config = FieldConfig(**GAP_FILL)
+    config = FieldConfig()
     uniform = _field(_matches(seed=3), config)
     holed = uniform.with_available(uniform.available & (np.hypot(*(uniform.source_xy_m - 20_000.0).T) > 2_000.0))
     query = np.array([[20_000.0, 20_000.0], [21_000.0, 19_000.0]])
     assert not sample_field(holed, query, config.maximum_triangle_edge_m).available.any()
     filled = sample_field(holed, query, config.maximum_triangle_edge_m,
-                          rigid=(config.gap_fill_rigid_edge_m, config.gap_fill_rigid_spread_m))
+                          rigid=(config.rigid_bridge_edge_m, config.rigid_bridge_spread_m))
     assert filled.available.all()
     np.testing.assert_allclose(filled.displacement_m, [[1_000.0, 0.0]] * 2, atol=50.0)
 
@@ -82,46 +70,6 @@ def test_rigid_triangles_bridge_holes_in_uniform_ice_only():
                             rigid=(12_800.0, 300.0)).available.any()
 
 
-def test_gap_filling_keeps_existing_samples_and_fills_a_shear_zone():
-    config = FieldConfig(**GAP_FILL)
-    matches = _matches(seed=4, count=20_000, shear_x=20_000.0)
-    field = _field(matches, config)
-    query = np.column_stack((np.full(9, 19_400.0), np.linspace(8_000.0, 32_000.0, 9)))
-    base = sample_field(field, query, config.maximum_triangle_edge_m)
-    filled = sample_field_with_fallback(
-        field, None, query, config.maximum_triangle_edge_m,
-        field_config=config, gap_matches=gap_matches(field, matches, config),
-    )
-    np.testing.assert_array_equal(filled.displacement_m[base.available], base.displacement_m[base.available])
-    assert filled.available.sum() > base.available.sum()
-    new = filled.available & ~base.available
-    # Points 600 m west of the shear move north with their side of it.
-    np.testing.assert_allclose(filled.displacement_m[new], [[0.0, 3_000.0]] * new.sum(), atol=60.0)
-
-
-def test_kept_gap_matches_give_the_same_point_estimates():
-    config = FieldConfig(**GAP_FILL)
-    matches = _matches(seed=5, count=20_000, shear_x=20_000.0)
-    field = _field(matches, config)
-    kept = gap_matches(field, matches, config)
-    assert 0 < len(kept) < len(matches)
-    query = np.random.default_rng(6).uniform(-2_000.0, 42_000.0, size=(3_000, 2))
-    gaps = ~sample_field(field, query, config.maximum_triangle_edge_m).available
-    arguments = (12, 8, 3_000.0, 500.0)
-    full = estimate_points(matches, query[gaps], *arguments)
-    subset = estimate_points(kept, query[gaps], *arguments)
-    np.testing.assert_array_equal(subset["available"], full["available"])
-    np.testing.assert_allclose(subset["displacement_m"][full["available"]],
-                               full["displacement_m"][full["available"]], atol=1.0e-9)
-
-
-def test_gap_filling_configuration_identity_and_requirements(tmp_path):
-    base = RunConfig("run", "catalogue", "database", "output")
-    assert not base.field.gap_filling
-    filled = replace(base, field=FieldConfig(**GAP_FILL))
-    assert filled.sha256 != base.sha256
-    assert filled.to_dict()["field"]["gap_fill_rigid_edge_m"] == 12_800.0
-    with pytest.raises(ValueError, match="retain_pair_matches"):
-        replace(filled, retain_pair_matches=False)
+def test_rigid_bridge_must_reach_beyond_ordinary_triangles():
     with pytest.raises(ValueError, match="exceed maximum_triangle_edge_m"):
-        FieldConfig(gap_fill_rigid_edge_m=6_000.0)
+        FieldConfig(rigid_bridge_edge_m=6_000.0)

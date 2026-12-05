@@ -6,7 +6,7 @@ Writes ``control/catalogue.json`` and ``control/config.json`` under the run root
 planning on ice cells (land and AMSR2 ASI open water dropped) with backups for pairs
 longer than 30 h and for cells within 10 km/day times the interval of the target's edge,
 the OSI-SAF tile gate, land (OSM inland distance) plus ASI point
-open-water exclusion, composition with the gated node fallback (refield), gap filling and shear point estimates, new points
+open-water exclusion, composition with the node fallback, shear point estimates and gap filling (code defaults), new points
 seeded 3 km from existing ones, and young duplicate trajectories (within 250 m, at most
 48 h old, never in an image with the survivor) merged. Matching ignores the scenes'
 band-2 land mask (land comes from the OSM raster). Primary pair products go to a shared
@@ -187,14 +187,13 @@ def asi_coverage(root, grid, start_utc, stop_utc):
 
 
 def run_config(arguments, catalogue, run_root):
-    """The production configuration. Matching settings must stay as they are: they key the
-    shared pair store (tests/unit/test_production_fingerprint.py)."""
+    """The run configuration: paths, the inputs Olivia provides, and the choices this script
+    exposes. Every method setting not written here is the code's default (limosat/config.py),
+    which is the current best method."""
     surface = {
         "land_raster": str(arguments.land_raster),
-        "land_minimum_inland_km": 1.0,
         "point_sic_root": str(arguments.asi_root),
         "point_sic_grid": arguments.asi_grid,
-        "point_open_water_threshold_percent": 15.0,
     }
     if arguments.asi_fallback_root:
         surface["point_sic_fallback_root"] = str(arguments.asi_fallback_root)
@@ -207,75 +206,22 @@ def run_config(arguments, catalogue, run_root):
         "pair_product_directory": str(run_root / "work" / "pair-products"),
         # Written by the prepare stage; pair products record and check scene checksums.
         "scene_checksums": str(run_root / "control" / "scene-checksums.json"),
-        "analysis_epsg": 3413,
-        "pair_workers": 1,
-        "retain_pair_matches": True,
         "matcher": {
             "repository": str(arguments.official_repository),
             "checkpoint": str(arguments.checkpoint),
-            "model_name": "efficientloftr-official-opt",
             "device": "cuda",
-            "pixel_size_m": 80.0,
-            "tile_size_px": 512,
-            "tile_margin_px": 32,
-            "endpoint_support_radius_px": 16,
-            "transform_grid_spacing_px": 32,
-            "tile_grid_origin_m": 0.0,
             "maximum_speed_m_per_day": arguments.maximum_speed_m_per_day,
-            "tile_batch_size": 4,
-            "prefix_cuda_graph": True,
-            "cuda_graph_warmup_batches": 3,
             "scene_mask_invalid_from": arguments.scene_mask_invalid_from,
         },
-        "field": {
-            "grid_spacing_m": 4000.0,
-            "neighbour_count": 12,
-            "minimum_agreeing_matches": 8,
-            "maximum_neighbour_distance_m": 6000.0,
-            "agreement_distance_m": 1000.0,
-            "maximum_triangle_edge_m": 6400.0,
-            # Gated fallback, applied at composition from the stored matches (docs/field_rule_decision.md):
-            # nodes the plain rule cannot estimate get 24 nearest matches with 10 agreeing within 500 m.
-            "refield": True,
-            "strong_match_score": 0.0,
-            "fallback_neighbour_count": 24,
-            "fallback_minimum_agreeing_matches": 10,
-            "fallback_agreement_distance_m": 500.0,
-            "gap_fill_rigid_edge_m": 12800.0,
-            "gap_fill_rigid_spread_m": 300.0,
-            "gap_fill_point_neighbour_count": 12,
-            "gap_fill_point_minimum_agreeing_matches": 8,
-            "gap_fill_point_neighbour_distance_m": 3000.0,
-            "gap_fill_point_agreement_distance_m": 500.0,
-            "shear_point_estimates": True,
-        },
         "routing": {
-            "mode": "sequential_local",
-            "initial": "phase_correlation",
-            "phase_correlation_failure": "same_center",
-            "phase_correlation_minimum_response": 0.05,
-            "residual_edge_recovery": True,
-            "candidate_minimum_elapsed_hours": 1.0,
-            "candidate_maximum_elapsed_hours": 96.0,
-            "candidate_minimum_overlap_fraction": 0.05,
-            "candidate_minimum_overlap_area_m2": 1024000000.0,
-            "exclude_same_acquisition_pass": True,
             "require_orbit_metadata": True,
-            "next_observation_minimum_cells": 25,
             "next_observation_backup_after_hours": arguments.backup_after_hours,
             "next_observation_edge_drift_m_per_day": arguments.edge_drift_m_per_day or None,
             "plan_surface_cells": True,
         },
-        "open_water": {
-            "enabled": True,
-            "sic_root": str(arguments.sic_root),
-            "threshold_percent": 15.0,
-            "maximum_age_days": 1,
-            "samples_per_axis": 5,
-        },
+        "open_water": {"enabled": True, "sic_root": str(arguments.sic_root)},
         "surface": surface,
         "trajectories": {
-            "add_as_coverage_enters": True,
             "new_point_exclusion_radius_m": arguments.new_point_exclusion_radius_m,
             "merge_radius_m": arguments.merge_radius_m or None,
             "merge_maximum_younger_age_hours": (

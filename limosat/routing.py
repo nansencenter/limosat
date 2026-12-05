@@ -1,4 +1,5 @@
-"""Causal routing priors: coarse translation and tile shifts."""
+"""Routing priors: the whole-overlap phase-correlation translation, coarse tile shifts
+and the residual edge correction."""
 
 from __future__ import annotations
 
@@ -9,10 +10,9 @@ import cv2
 import numpy as np
 from shapely.geometry.base import BaseGeometry
 
-from .config import FieldConfig, MatcherConfig, RoutingConfig
-from .field import sample_field
+from .config import MatcherConfig
 from .imagery import north_up_patch
-from .models import DisplacementField, MotionMatches
+from .models import MotionMatches
 
 
 @dataclass(frozen=True)
@@ -24,45 +24,6 @@ class CoarseTranslation:
 
 class CoarseTranslationUnavailable(ValueError):
     """The image pair has too little valid support for phase correlation."""
-
-
-def tile_shifts(
-    centers_xy_m: np.ndarray,
-    routing: RoutingConfig,
-    field_config: FieldConfig,
-    previous_field: DisplacementField | None,
-    previous_elapsed_seconds: float | None,
-    current_elapsed_seconds: float,
-    initial_displacement_m: tuple[float, float] | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
-    centers = np.asarray(centers_xy_m, dtype=np.float64)
-    shifts = np.zeros_like(centers)
-    sources = np.full(len(centers), "same_center", dtype=object)
-    if previous_field is None or previous_elapsed_seconds is None:
-        if initial_displacement_m is not None:
-            shifts[:] = initial_displacement_m
-            sources[:] = "phase_correlation"
-        return shifts, sources
-    if routing.mode == "same_center" or previous_elapsed_seconds <= 0:
-        return shifts, sources
-    valid = previous_field.available
-    if valid.sum() < field_config.minimum_agreeing_matches:
-        return shifts, sources
-    scale = current_elapsed_seconds / previous_elapsed_seconds
-    shifts[:] = np.median(previous_field.displacement_m[valid], axis=0) * scale
-    sources[:] = "preceding_global"
-    if routing.mode == "sequential_local":
-        current_coordinates = previous_field.source_xy_m + previous_field.displacement_m
-        values = dict(previous_field.__dict__)
-        values.update(
-            source_xy_m=current_coordinates,
-            displacement_m=previous_field.displacement_m * scale,
-        )
-        current_field = DisplacementField(**values)
-        sampled = sample_field(current_field, centers, field_config.maximum_triangle_edge_m)
-        shifts[sampled.available] = sampled.displacement_m[sampled.available]
-        sources[sampled.available] = "preceding_local"
-    return shifts, sources
 
 
 def coarse_phase_translation(
