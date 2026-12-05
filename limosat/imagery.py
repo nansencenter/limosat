@@ -286,10 +286,26 @@ def north_up_patch(
     sample_x = _interpolate_grid(columns.reshape(coarse_pixels, coarse_pixels), pixels)
     sample_y = _interpolate_grid(rows.reshape(coarse_pixels, coarse_pixels), pixels)
     finite = np.isfinite(sample_x) & np.isfinite(sample_y)
-    safe_x = np.where(finite, sample_x, -1).astype(np.float32)
-    safe_y = np.where(finite, sample_y, -1).astype(np.float32)
+    # Remap from the source window the samples fall in (plus a margin): cv2.remap needs
+    # sources under 32767 pixels a side (stitched passes are larger) and the result is the
+    # same, since every interpolation neighbour of a sample lies inside the window.
+    column0 = row0 = 0
+    source_image, source_mask = image, mask
+    if finite.any():
+        column0 = int(np.clip(math.floor(sample_x[finite].min()) - 2, 0, image.shape[1]))
+        row0 = int(np.clip(math.floor(sample_y[finite].min()) - 2, 0, image.shape[0]))
+        column1 = int(np.clip(math.ceil(sample_x[finite].max()) + 3, column0, image.shape[1]))
+        row1 = int(np.clip(math.ceil(sample_y[finite].max()) + 3, row0, image.shape[0]))
+        source_image = image[row0:row1, column0:column1]
+        source_mask = None if mask is None else mask[row0:row1, column0:column1]
+    safe_x = np.where(finite, sample_x - column0, -1).astype(np.float32)
+    safe_y = np.where(finite, sample_y - row0, -1).astype(np.float32)
+    if source_image.size == 0:
+        source_image = np.zeros((1, 1), image.dtype)
+        source_mask = None if mask is None else np.full((1, 1), 255, mask.dtype)
+        safe_x[:] = safe_y[:] = -2
     patch = cv2.remap(
-        image,
+        source_image,
         safe_x,
         safe_y,
         interpolation=cv2.INTER_LINEAR,
@@ -305,7 +321,7 @@ def north_up_patch(
     )
     if mask is not None:
         sampled_mask = cv2.remap(
-            mask,
+            source_mask,
             safe_x,
             safe_y,
             interpolation=cv2.INTER_NEAREST,
