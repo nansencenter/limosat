@@ -42,6 +42,8 @@ def sample(args):
     from limosat.field import refield, sample_field, node_triangle_spread, estimate_points
     fc = _S["config"].field
     product = _S["store"].load(_S["pairs"][pair_id])
+    if product is None:  # planned but never stored (counted in the summary as missing)
+        return pair_id, {"s_missing_pair": np.ones(len(q))}
     field, matches = product.result.field, product.result.matches
     if fc.refield:
         field = refield(field, matches, fc)
@@ -61,7 +63,8 @@ def sample(args):
 
 
 def run_queries(df, run, workers):
-    groups = list(df[df.spair.notna()].groupby("spair").indices.items())
+    df = df.reset_index(drop=True)  # positions below index the whole frame (rows without a stitched pair included)
+    groups = [(p, np.flatnonzero(df.spair.to_numpy() == p)) for p in df.spair.dropna().unique()]
     jobs = [(p, df[["x0", "y0"]].to_numpy()[idx]) for p, idx in groups]
     idx_of = dict(groups)
     with ProcessPoolExecutor(workers, initializer=_init, initargs=(run,)) as ex:
