@@ -1,8 +1,8 @@
 # Composition rules at a glance
 
-Every rule that decides where trajectories start, continue, stop or merge, in the order the code applies them.
+Every rule that decides where trajectories start, continue and stop, in the order the code applies them.
 Production values are those written by `scripts/prepare_chain_olivia.py`. Status: **prod** = in production runs,
-**new** = default since 7 Dec 2026, **proposed** = not built yet, **off** = available but not used.
+**new** = fixed behaviour since 7 Dec 2026, **experimental** = setting under test, **removed** = no longer in the code.
 
 ```mermaid
 flowchart TD
@@ -18,40 +18,27 @@ flowchart TD
     subgraph CONT["1. Continue existing trajectories"]
         C1["For every trajectory: its latest position,<br/>sampled by each pair arriving at this image<br/>(sampled when the source image finished)"]
         C2{"Endpoint valid?<br/>on the scene (or another frame of the pass),<br/>not 1 km+ inland, ASI >= 15 %"}
-        C3["Pick the best pair:<br/>most recent source, then most matches,<br/>lowest residual, smallest support radius"]
+        C3["Pick the best pair:<br/>most recent source, then most matches,<br/>lowest residual, smallest support radius<br/>(experimental: only from the latest position)"]
         C4["No supporting pair: no row on this image (gap).<br/>Can continue later from the same position<br/>while its image still has pairs to later images"]
         C1 --> C2
         C2 -- yes --> C3
         C2 -- "no, for every pair" --> C4
     end
 
-    C3 --> M1
-    subgraph MERGE["2. Merge young duplicates"]
-        M1{"Two positions on this image<br/>within 250 m?"}
-        M2{"Younger one at most 48 h old and<br/>never on an image with the other?"}
-        M3["End the one with the shorter history"]
-        M1 -- yes --> M2
-        M2 -- yes --> M3
-    end
-    M1 -- no --> S1
-    M2 -- "no: keep both (convergence)" --> S1
-    M3 --> S1
+    C3 --> S1
 
     subgraph SEED["3. Seed new trajectories"]
         S1["Candidates: field nodes of the pairs<br/>leaving this image (4 km grid)"]
         S2{"Node on land or open water?"}
         S3{"Within 3 km of a trajectory<br/>on this image?"}
-        S4{"Within 3 km of a trajectory last seen<br/>on an earlier image < 6 h ago?"}
-        S5{"PROPOSED: within 3 km of a trajectory<br/>that a pair already sampled will continue,<br/>at its position interpolated to now?"}
+        S5{"Predicted occupancy: within 3 km of a trajectory<br/>that a pair already sampled will continue,<br/>at its position interpolated to now?"}
         S6["New trajectory: id = seed image + node"]
         SX["No seed"]
         S1 --> S2
         S2 -- no --> S3
         S2 -- yes --> SX
-        S3 -- no --> S4
+        S3 -- no --> S5
         S3 -- yes --> SX
-        S4 -- no --> S5
-        S4 -- yes --> SX
         S5 -- no --> S6
         S5 -- yes --> SX
     end
@@ -62,7 +49,7 @@ flowchart TD
 
     LOOP -. "after the last image" .-> Q1
     subgraph QC["5. Extension QC"]
-        Q1["Reject links > 60 km/day<br/>review links > 43.2 km/day<br/>review strong local anomalies (same pair, 20 km)"]
+        Q1["Reject links > 43.2 km/day (matcher speed)<br/>review strong local anomalies (same pair, 20 km)"]
     end
 ```
 
@@ -77,28 +64,26 @@ flowchart TD
 | 1 | Endpoint not on land, not open water | `surface.land_minimum_inland_km`, `point_open_water_threshold_percent` | 1 km, ASI 15 % | prod |
 | 1 | Best incoming pair: most recent source, then matches, residual, support radius, pair id | - | - | prod |
 | 1 | No supporting pair: a gap, no row; the trajectory may continue later | - | - | prod |
-| 2 | Merge positions closer than the radius: shorter history ends | `trajectories.merge_radius_m` | 250 m | prod |
-| 2 | ...only if the ended one is young and never shared an image with the survivor | `merge_maximum_younger_age_hours` | 48 h | prod |
 | 3 | Seed at the field nodes of outgoing pairs | `add_as_coverage_enters` | on | prod |
 | 3 | No seed on land or open water | `surface.*` | as above | prod |
 | 3 | No seed within the radius of a trajectory on this image | `new_point_exclusion_radius_m` | 3 km | prod |
-| 3 | ...or of a trajectory last seen < window ago (last position, not moved) | `seed_live_window_hours` | 6 h | **new** |
-| 3 | ...or of a trajectory a future pair will continue, at its interpolated position | (lookahead) | - | **proposed** |
-| 3 | (experimental) ...or of a trajectory whose image still has pairs to later images, moved with its or its neighbours' velocity | `seed_pending_hours` | off | off (cost coverage at 48 h) |
-| 5 | Reject links above 60 km/day; review above the matcher speed and strong local anomalies | QC | 60 / 43.2 km/day | prod |
+| 3 | ...or of a trajectory a sampled pair will continue, at its interpolated position (predicted occupancy) | - | - | **new** |
+| 1 | Continue only from a trajectory's latest position (no branches) | `continue_from_latest_only` | off | **experimental** |
+| 5 | Reject links above the matcher speed; review strong local anomalies | QC | 43.2 km/day | **new** (60 km/day limit removed) |
+| - | Merge young duplicates (250 m, 48 h); 6 h seed window; velocity-advected pending seeds | - | - | **removed** (superseded by predicted occupancy) |
 | - | Missing-node fallback | `field.missing_node_fallback` | off | off |
 
-## Where close pairs come from (March 2020 week, 6 h window, pairs < 2.5 km)
+## Where close pairs came from (March 2020 week, 6 h window run, pairs < 2.5 km; 45,427 -> 19,393 with predicted occupancy)
 
 | Kind | Share | What happens | Wanted? |
 |---|---|---|---|
-| Re-seed on an older trajectory not seen for > 6 h | 15 % | The older one waits about a day for a longer pair; the image in between seeds its node again (74 % the same node). Separation then stays constant. | No: the proposed lookahead blocks it |
-| Seeded > 3 km from a stale position | 62 % | The older one, last seen ~24 h before (often a seed not yet continued), has drifted ~2 km toward the next node, which looks free. The pair runs in parallel 1.5-2 km apart. | No: the proposed lookahead blocks it |
+| Re-seed on an older trajectory not seen for > 6 h | 15 % | The older one waits about a day for a longer pair; the image in between seeds its node again (74 % the same node). Separation then stays constant. | No: predicted occupancy blocks it |
+| Seeded > 3 km from a stale position | 62 % | The older one, last seen ~24 h before (often a seed not yet continued), has drifted ~2 km toward the next node, which looks free. The pair runs in parallel 1.5-2 km apart. | No: predicted occupancy blocks it |
 | Seeded at the same time, converged later | 23 % | Start 4-12 km apart, often close in one step, then parallel. | Keep (deformation signal), but check those steps against neighbouring links |
-| Same node, scenes < 1 h apart (before the 6 h window) | 10.6 % of seeds | Overlapping scenes ~50 min apart both seeded the same nodes. | No: removed by the 6 h window |
+| Same node, scenes < 1 h apart | 10.6 % of seeds | Overlapping scenes ~50 min apart both seeded the same nodes. | No: predicted occupancy blocks it |
 
 ## What the published file adds (release only)
 
 The NetCDF publisher keeps one chain per trajectory (`latest` source rule), and the v0 chain file for users also cut
 twin observations (< 10 min, > 1 km apart) and dropped the shorter-lived trajectory of each same-node duplicate pair.
-These are release fixes, not composition rules; with the 6 h window the duplicate fix is no longer needed.
+These are release fixes, not composition rules; with predicted occupancy the duplicate fix is no longer needed, and the twin cut goes with stitched passes.

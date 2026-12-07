@@ -286,48 +286,20 @@ class TrajectoryConfig:
 
     add_as_coverage_enters: bool = True
     new_point_exclusion_radius_m: float = 3_000.0
-    # Merge duplicate trajectories (None: off). When the positions of two or more
-    # trajectories in one image lie within this distance (chained), only the one with the
-    # longest history continues (then more selected matches, lower residual, identity, as
-    # in the convergence audit); the others end there and are recorded in
-    # trajectory-merges-v1.parquet. Duplicates arise when a lost trajectory's reseeded
-    # replacement and the old trajectory, continued later, both persist: in Jan-Apr 2020,
-    # 91 % of trajectories < 1 km apart were already that close when first in one image
-    # (median 0.39 km) and kept their separation (median change 20 m over ~39 days).
-    merge_radius_m: float | None = 250.0
-    # Merge only young duplicates (None: any). A trajectory is ended by a merge only if it
-    # is at most this old (hours since it was created) and was never positioned in the same
-    # image as its survivor before. Duplicates are mostly reseeds on ice already tracked
-    # (Jan-Apr 2020: 85-88 % of merges ended a trajectory that never shared an image with
-    # its survivor, median age 1 day); established trajectories with their own history are
-    # kept even when they converge, since they may follow different ice.
-    merge_maximum_younger_age_hours: float | None = 48.0
-    # Seed exclusion also counts trajectories last seen on an earlier image at most this many
-    # hours before (their latest position, not advected); None: only trajectories observed on
-    # the image itself, which let two overlapping scenes ~50 min apart (no pair under 1 h is
-    # planned) both seed the same nodes (3.2 % of Jan-Apr 2020 seeds, 10.6 % in 1-8 Mar 2020).
-    # 6 h removed them and most other pairs < 1 km apart without changing coverage or buoy
-    # errors (March 2020 week); positions older than that are stale (ice drifts km a day).
-    seed_live_window_hours: float | None = 6.0
-    # Seed exclusion also counts trajectories not on this image that a pair already sampled
-    # will continue, at their position interpolated in time between their latest position and
-    # that pair's endpoint (composition has every pair field before it starts).
-    seed_lookahead: bool = False
-    # Continue a trajectory only from its latest position. Otherwise the best incoming pair may
+    # New points are not seeded within new_point_exclusion_radius_m of any trajectory's
+    # position at the image time: those observed on the image and, by predicted occupancy,
+    # those not on it that a pair already sampled will continue, interpolated in time between
+    # their latest position and that pair's endpoint (fixed behaviour, see composition.md).
+
+    # Experimental, undecided: continue a trajectory only from its latest position. Otherwise the best incoming pair may
     # start from an earlier position (14 % of observations in 1-8 Mar 2020, mostly where the
     # latest position is on a scene < 1 h before the target, a pair never planned), which makes
     # trees that the publisher reduces to one chain.
     continue_from_latest_only: bool = False
 
     def __post_init__(self) -> None:
-        if self.merge_maximum_younger_age_hours is not None and not self.merge_maximum_younger_age_hours > 0:
-            raise ValueError("merge_maximum_younger_age_hours must be positive")
-        if self.seed_live_window_hours is not None and not self.seed_live_window_hours > 0:
-            raise ValueError("seed_live_window_hours must be positive")
         if self.new_point_exclusion_radius_m <= 0:
             raise ValueError("new_point_exclusion_radius_m must be positive")
-        if self.merge_radius_m is not None and not 0 < self.merge_radius_m < self.new_point_exclusion_radius_m:
-            raise ValueError("merge_radius_m must be positive and below new_point_exclusion_radius_m")
 
 
 @dataclass(frozen=True)
@@ -516,7 +488,15 @@ _REMOVED_SETTINGS = {
         "coarse_matching": True,
         "coarse_window_stride": 1,
     },
-    "trajectories": {"convergence_audit_radius_m": _ANY},
+    "trajectories": {
+        "convergence_audit_radius_m": _ANY,
+        # Merging young duplicate trajectories and the seed live window (Dec 2026): both
+        # repaired seeding duplicates, which predicted occupancy now prevents.
+        "merge_radius_m": None,
+        "merge_maximum_younger_age_hours": None,
+        "seed_live_window_hours": None,
+        "seed_lookahead": True,
+    },
 }
 # Renamed settings: old name -> current name.
 _RENAMED_SETTINGS = {

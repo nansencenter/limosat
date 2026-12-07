@@ -15,8 +15,9 @@ At each image (in UTC order) a trajectory continues from its most recent positio
 through the incoming primary pair field that supports it best: the most recent
 source, then more agreeing matches, lower residual and support radius. New
 trajectories are seeded at the field nodes of the image's outgoing primary pairs
-(`add_as_coverage_enters`) unless an existing trajectory is within
-`new_point_exclusion_radius_m` (production 3 km). Gaps are not stored: a trajectory
+(`add_as_coverage_enters`) unless a trajectory is within `new_point_exclusion_radius_m`
+(production 3 km) of the node at the image time: observed on the image, or predicted there (predicted occupancy,
+below). Gaps are not stored: a trajectory
 has no row on an image that a pair from its last position reaches without
 supporting it, and it may continue later through another pair.
 
@@ -37,8 +38,7 @@ The command writes these files atomically:
 
 - `trajectory-points-v1.parquet`, with created and observed rows;
 - `trajectory-extensions-qc-v1.parquet`, containing only directly measured
-  source-to-target extensions; and
-- `trajectory-merges-v1.parquet`, only with merging on (below); and
+  source-to-target extensions;
 - `composition-manifest-v1.json`, written last as the completion marker.
 
 Before choosing an incoming pair, composition checks each inferred endpoint
@@ -90,17 +90,30 @@ the added samples had median errors of 56-61 m against 47-51 m for ordinary samp
 A missing-node fallback (interpolating from more distant nodes) was tried and removed:
 at MOSAiC and Beaufort buoys its points were 2-3x less accurate than measured nodes.
 
-## Merging duplicate trajectories
+## Predicted occupancy (seed exclusion)
 
-With `trajectories.merge_radius_m` (default 250 m; null turns merging off), when positions of two or more trajectories
-in one image lie within that distance (chained), only the one with the longest
-history continues (then more selected matches, lower residual, identity); the others
-end there and are recorded in `trajectory-merges-v1.parquet`. With
-`merge_maximum_younger_age_hours` (default 48 h) only young duplicates are merged: a
-trajectory is ended only if it is at most that old and was never positioned in the same
-image as its survivor.
+A trajectory can be tracked without having a position on every image of its ice: it may wait on its latest image for a
+pair to a later one. Seeding must not start a second trajectory on that ice. When an image is finished, composition
+samples every pair leaving it at all its positions, so at any later image it already knows which trajectories a pair
+will continue and where it puts them. A node is therefore not seeded if, within the exclusion radius, there is a
+trajectory observed on the image, or a trajectory whose latest position is on an earlier image and which a pair already
+sampled carries to a later image, at its position interpolated in time between the two. Trajectories that no pair
+continues block nothing. This is fixed behaviour, not a setting.
 
-## Known issue: duplicate seeding from scenes under 1 h apart
+It replaced two rules (December 2026), which configurations can no longer select:
+
+- merging young duplicates (`merge_radius_m` 250 m, `merge_maximum_younger_age_hours` 48 h), which ended the younger of
+  two trajectories closer than 250 m that had never shared an image. It repaired seeding duplicates after the fact;
+  with predicted occupancy only 506 merges were left in the March 2020 test week (61,835 before), and turning it off
+  changed nothing measurable. Convergence of established trajectories, which it was careful not to end, is kept.
+- the 6 h seed window (`seed_live_window_hours`), which counted the unmoved last positions of trajectories seen up to
+  6 h before. With predicted occupancy it changed close pairs from 0.29 % to 0.21 % of positions.
+
+Test (1-8 March 2020, same pair products): positions with another trajectory closer than 1 km 1.28 % -> 0.40 %,
+lifetimes slightly longer, buoy errors unchanged, coverage -0.001. Its cost: about 0.2-0.5 % of positions, mostly
+sightings on images between two observations of ice that is tracked anyway. Details: `composition_review.md`.
+
+## Duplicate seeding from scenes under 1 h apart (fixed December 2026)
 
 Found 7 December 2026 in the January–April 2020 composition (`jan-apr2020-nextobs-merge48`, release
 `limosat_eloftr_v0` and its chain-only copy). Not fixed yet.
@@ -177,8 +190,9 @@ For released files, dropping the shorter-lived trajectory of each same-node pair
 This branch does not import the ORB production QC protocol wholesale. Its first
 ELoFTR-specific policy is intentionally small:
 
-- reject extensions above 60 km/day;
-- mark extensions above the configured matcher speed for review;
+- reject extensions faster than the matcher's maximum speed (43.2 km/day in production), a physical bound;
+  matching already discards faster matches, so it guards interpolated and fallback displacements (none in
+  1-8 March 2020; a second 60 km/day limit and a review level were removed in December 2026);
 - calculate leave-one-out diagnostics using only extensions from the exact same
   source/target image pair; and
 - mark strong local anomalies for review without rejecting them.
@@ -191,7 +205,7 @@ with fewer than eight neighbours receive no local decision and remain subject
 only to the speed gate.
 
 `trajectory-extensions-qc-v1.parquet` records accepted, review and rejected rows.
-The `accepted` column excludes only hard-speed failures. PySIDA and public
+The `accepted` column excludes only speed failures. PySIDA and public
 exporters can select `accepted`, while validation can examine the review rows.
 
 ## Decade composition (parked)
@@ -205,11 +219,11 @@ Open, not started: composing a decade as one trajectory set, year by year.
   reproduce the ids either. Publishing needs no carry-in: files hold the displacements that end in their window and carry in the
   source observations (see `published_trajectories.md`).
 - **Route (a), one pass over the decade, split when publishing.** No new code. About 3 h per 4 months of sequential choice makes
-  roughly 90 h, without restart, and `identities`, `observations` and `merged` are never pruned (about 160 million trajectories;
+  roughly 90 h, without restart, and `identities` and `observations` are never pruned (about 160 million trajectories;
   tens of GB is a guess, unmeasured). The Slurm walltime limit was not checked.
 - **Route (b), checkpoint and resume at each year end (preferred).** Hand over the positions of the active trajectories on the
-  images that pending pairs still reference, the observation counts (merge survivors), the `merged` set and the 48 h history of young
-  trajectories. `identities` seems to guard only against duplicate seeds within one image (to be confirmed). Check: compose January to
+  images that pending pairs still reference, each trajectory's latest image and the samples of pairs crossing the year end
+  (predicted occupancy). `identities` seems to guard only against duplicate seeds within one image (to be confirmed). Check: compose January to
   April in one go, and as January to February plus March to April from a checkpoint, and compare the extension tables byte for byte.
 - Sentinel-1B ended in December 2021 (2022 to 2024 are Sentinel-1A only): expect well below the January to April density of about 35
   million observations a month, so roughly 5 to 20 GB per yearly file.

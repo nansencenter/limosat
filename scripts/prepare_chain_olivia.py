@@ -7,8 +7,8 @@ planning on ice cells (land and AMSR2 ASI open water dropped) with backups for p
 longer than 30 h and for cells within 10 km/day times the interval of the target's edge,
 the OSI-SAF tile gate, land (OSM inland distance) plus ASI point
 open-water exclusion, composition with the node fallback, shear point estimates and gap filling (code defaults), new points
-seeded 3 km from existing ones (including trajectories seen up to 6 h before), and young duplicate trajectories (within 250 m, at most
-48 h old, never in an image with the survivor) merged. Matching ignores the scenes'
+seeded 3 km from existing trajectories (predicted occupancy: also those a sampled pair will
+continue, at their interpolated position). Matching ignores the scenes'
 band-2 land mask (land comes from the OSM raster). Primary pair products go to a shared
 store keyed by matching fingerprint, so runs with the same matching settings reuse them.
 """
@@ -223,11 +223,6 @@ def run_config(arguments, catalogue, run_root):
         "surface": surface,
         "trajectories": {
             "new_point_exclusion_radius_m": arguments.new_point_exclusion_radius_m,
-            "merge_radius_m": arguments.merge_radius_m or None,
-            "merge_maximum_younger_age_hours": (
-                arguments.merge_maximum_younger_age_hours or None if arguments.merge_radius_m else None
-            ),
-            "seed_live_window_hours": arguments.seed_live_window_hours or None,
         },
     }
     if not arguments.no_pair_store:
@@ -280,12 +275,6 @@ def parser():
                         help="cells this drift speed times the interval from the target's edge get a "
                         "backup pair (0: off; 1-14 March 2020: avoidable losses -12 %% for +14 %% pairs)")
     result.add_argument("--new-point-exclusion-radius-m", type=float, default=3000.0)
-    result.add_argument("--merge-radius-m", type=float, default=250.0,
-                        help="merge duplicate trajectories closer than this (0: no merging)")
-    result.add_argument("--merge-maximum-younger-age-hours", type=float, default=48.0,
-                        help="merge only trajectories at most this old (0: any age)")
-    result.add_argument("--seed-live-window-hours", type=float, default=6.0,
-                        help="seed exclusion also counts trajectories seen at most this many hours before (0: off)")
     result.add_argument(
         "--pair-store", type=Path, default=work_root / "eloftr-pair-store",
         help="shared primary pair-product store (keyed by matching fingerprint); "

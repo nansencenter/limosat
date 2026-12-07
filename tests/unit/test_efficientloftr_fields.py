@@ -305,7 +305,7 @@ def test_small_synthetic_sequence_flows_from_tiles_to_trajectories(tmp_path):
         [FieldEdge(first.field), FieldEdge(second.field)],
         images,
         _config(tmp_path).field,
-        TrajectoryConfig(merge_radius_m=None),
+        TrajectoryConfig(),
     )
 
     assert {point.state for point in trajectories if point.image_id == "image-2"} == {

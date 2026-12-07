@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import math
 from bisect import bisect_right
-from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
@@ -97,23 +96,11 @@ class TrajectoryExtension:
 
 
 @dataclass(frozen=True)
-class MergeEvent:
-    """A trajectory ended because another one occupies the same ice (merge_radius_m)."""
-
-    trajectory_id: str
-    merged_into: str
-    image_id: str
-    time_utc: datetime
-    separation_m: float
-
-
-@dataclass(frozen=True)
 class TrajectoryBatch:
     """Per-image points and their directly measured incoming extensions."""
 
     points: tuple[TrajectoryPoint, ...]
     extensions: tuple[TrajectoryExtension, ...]
-    merges: tuple[MergeEvent, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -299,7 +286,7 @@ def compose_batches(
     supported incoming primary pair field. Gaps are not stored: a trajectory simply has
     no row on an image that a pair from its last position reaches without supporting it.
 
-    Pair fields are not held here. Once an image is complete (continuations, merges and
+    Pair fields are not held here. Once an image is complete (continuations and
     new seeds), each pair leaving it is handed to ``submit(pair_id, identities, queries,
     target_step)``, which returns a future of the pair's ``PairSamples`` at those
     positions; the futures are collected when the pair's target image is composed. So
@@ -335,18 +322,8 @@ def compose_batches(
     pending: dict[str, object] = {}
     identities: set[str] = set()
     observations: dict[str, int] = {}
-    merged: set[str] = set()
-    merge_radius = trajectory_config.merge_radius_m
-    young_hours = trajectory_config.merge_maximum_younger_age_hours
-    created_step: dict[str, int] = {}
-    young_steps: dict[str, list[int]] = {}
-    live_window = trajectory_config.seed_live_window_hours
-    # Latest positions of trajectories on earlier images within live_window, newest last:
-    # (time, identities, xy); an identity is kept only in the newest entry that has it.
-    recent: deque[tuple[datetime, np.ndarray, np.ndarray]] = deque()
-    lookahead = trajectory_config.seed_lookahead
     latest_only = trajectory_config.continue_from_latest_only
-    # The image of each trajectory's latest position (latest-only continuation, lookahead).
+    # The image of each trajectory's latest position (predicted occupancy, latest-only continuation).
     latest_step: dict[str, int] = {}
     # Pairs leaving finished images, until their target: source step, target step, the
     # identities and positions they were sampled at, and (once read) the supported ones.
@@ -363,7 +340,6 @@ def compose_batches(
     for step, image in enumerate(ordered_images):
         points: list[TrajectoryPoint] = []
         extensions: list[TrajectoryExtension] = []
-        merges: list[MergeEvent] = []
         if validity_pool is not None:
             start = bisect_right(validity_targets, step - 1)
             for ahead in validity_targets[start:start + _VALIDITY_LOOKAHEAD]:
@@ -388,7 +364,7 @@ def compose_batches(
                     (source_step, source_time, _latest_only(values, source_step, latest_step), edge)
                     for source_step, source_time, values, edge in samples
                 ]
-            chosen = _choose(samples, merged)
+            chosen = _choose(samples)
             for identity in sorted(chosen):
                 continuation = chosen[identity]
                 source_xy = positions[continuation.source_step][identity]
@@ -429,48 +405,8 @@ def compose_batches(
                     )
                 )
 
-        if merge_radius is not None and len(positions[step]) > 1:
-            eligible_loser = None
-            if young_hours is not None:
-                limit = young_hours * 3_600.0
-
-                def eligible_loser(loser: str, winner: str) -> bool:
-                    born = created_step.get(loser)
-                    if born is None:
-                        return False
-                    age = (image.time_utc - ordered_images[born].time_utc).total_seconds()
-                    if age > limit:
-                        return False
-                    return not any(
-                        winner in positions[earlier]
-                        for earlier in young_steps.get(loser, ())
-                        if earlier != step
-                    )
-            merges = _merge_duplicates(
-                positions[step], points, observations, merge_radius, image,
-                eligible_loser=eligible_loser,
-            )
-            if merges:
-                ended = {event.trajectory_id for event in merges}
-                merged.update(ended)
-                points = [point for point in points if point.trajectory_id not in ended]
-                extensions = [
-                    extension for extension in extensions
-                    if extension.trajectory_id not in ended
-                ]
         for point in points:
             observations[point.trajectory_id] = observations.get(point.trajectory_id, 0) + 1
-            if young_hours is not None and point.trajectory_id in young_steps:
-                young_steps[point.trajectory_id].append(step)
-        if young_hours is not None and young_steps:
-            # Forget the history of trajectories too old to be merged.
-            limit = young_hours * 3_600.0
-            for identity in [
-                identity for identity, steps in young_steps.items()
-                if (image.time_utc - ordered_images[created_step[identity]].time_utc).total_seconds() > limit
-            ]:
-                del young_steps[identity]
-
         if trajectory_config.add_as_coverage_enters:
             candidates = _outgoing_points(outgoing_by_source.get(step, ()), nodes)
             if seed_filter_factory is not None and len(candidates):
@@ -478,14 +414,9 @@ def compose_batches(
                     np.asarray(seed_filter_factory(image)(candidates), dtype=bool)
                 ]
             occupancy = _active_positions(positions[step])
-            if live_window is not None and len(candidates):
-                occupancy = np.vstack([occupancy, _recent_positions(
-                    recent, image.time_utc, live_window, positions[step], candidates,
-                    trajectory_config.new_point_exclusion_radius_m,
-                )])
-            if lookahead and len(candidates):
-                occupancy = np.vstack([occupancy, _lookahead_positions(
-                    outgoing_samples, pending, step, ordered_images, latest_step, positions[step],
+            if len(candidates):
+                occupancy = np.vstack([occupancy, _predicted_positions(
+                    outgoing_samples, step, ordered_images, latest_step, positions[step],
                     candidates, trajectory_config.new_point_exclusion_radius_m,
                 )])
             for xy in _exclude_occupied(
@@ -500,9 +431,6 @@ def compose_batches(
                 positions[step][identity] = xy
                 latest_step[identity] = step
                 observations[identity] = 1
-                if young_hours is not None:
-                    created_step[identity] = step
-                    young_steps[identity] = [step]
                 points.append(
                     _point(identity, image, "created", "seed_grid", xy, None)
                 )
@@ -515,9 +443,8 @@ def compose_batches(
             )
             for _source_step, target_step, spec in outgoing_by_source[step]:
                 pending[spec.pair_id] = submit(spec.pair_id, identities_here, queries, target_step)
-                if lookahead:
-                    outgoing_samples[spec.pair_id] = [step, target_step, identities_here, queries,
-                                                      pending[spec.pair_id]]
+                outgoing_samples[spec.pair_id] = [step, target_step, identities_here, queries,
+                                                  pending[spec.pair_id]]
         yield TrajectoryBatch(
             points=tuple(sorted(points, key=lambda point: point.trajectory_id)),
             extensions=tuple(
@@ -529,10 +456,7 @@ def compose_batches(
                     ),
                 )
             ),
-            merges=tuple(sorted(merges, key=lambda event: event.trajectory_id)),
         )
-        if live_window is not None:
-            _remember_positions(recent, image.time_utc, live_window, positions[step])
         for _source_step, _target_step, spec in incoming_by_target.get(step, ()):
             outgoing_samples.pop(spec.pair_id, None)
         for source_step, target_step in tuple(last_use.items()):
@@ -542,81 +466,6 @@ def compose_batches(
             positions[step].clear()
     if validity_pool is not None:
         validity_pool.shutdown(wait=False, cancel_futures=True)
-
-
-def _merge_duplicates(
-    current: dict[str, np.ndarray],
-    points: Sequence[TrajectoryPoint],
-    observations: dict[str, int],
-    radius_m: float,
-    image: ImageRecord,
-    eligible_loser=None,
-) -> list[MergeEvent]:
-    """End all but one trajectory of each cluster of positions within ``radius_m`` in
-    this image; ``current`` loses the ended ones. The survivor has the longest
-    history, then the convergence-audit order. ``eligible_loser(loser, survivor)``,
-    when given, keeps trajectories it rejects (merge_maximum_younger_age_hours)."""
-    identities = sorted(current)
-    coordinates = np.vstack([current[identity] for identity in identities])
-    pairs = cKDTree(coordinates).query_pairs(radius_m, output_type="ndarray")
-    if not len(pairs):
-        return []
-    by_identity = {point.trajectory_id: point for point in points}
-    counts = {identity: observations.get(identity, 0) + 1 for identity in identities}
-    events: list[MergeEvent] = []
-    for cluster in _index_clusters(len(identities), pairs):
-        ranked = sorted(
-            cluster,
-            key=lambda index: _convergence_rank(by_identity[identities[index]], counts),
-        )
-        winner = identities[ranked[0]]
-        for index in ranked[1:]:
-            loser = identities[index]
-            if eligible_loser is not None and not eligible_loser(loser, winner):
-                continue
-            events.append(MergeEvent(
-                trajectory_id=loser, merged_into=winner, image_id=image.image_id,
-                time_utc=image.time_utc,
-                separation_m=float(np.linalg.norm(coordinates[index] - coordinates[ranked[0]])),
-            ))
-            del current[loser]
-    return events
-
-
-def _convergence_rank(
-    point: TrajectoryPoint, observation_count: dict[str, int]
-) -> tuple:
-    selected = point.selected_matches
-    residual = point.maximum_residual_m
-    return (
-        -observation_count[point.trajectory_id],
-        -(selected if selected is not None and np.isfinite(selected) else 0.0),
-        residual if residual is not None and np.isfinite(residual) else np.inf,
-        point.trajectory_id,
-    )
-
-
-def _index_clusters(count: int, pairs: np.ndarray) -> tuple[tuple[int, ...], ...]:
-    parents = list(range(count))
-
-    def root(index: int) -> int:
-        while parents[index] != index:
-            parents[index] = parents[parents[index]]
-            index = parents[index]
-        return index
-
-    for left, right in np.asarray(pairs, dtype=int).reshape(-1, 2):
-        left_root, right_root = root(int(left)), root(int(right))
-        if left_root != right_root:
-            parents[max(left_root, right_root)] = min(left_root, right_root)
-    grouped: dict[int, list[int]] = {}
-    for index in range(count):
-        grouped.setdefault(root(index), []).append(index)
-    return tuple(
-        tuple(indices)
-        for _label, indices in sorted(grouped.items())
-        if len(indices) > 1
-    )
 
 
 def trajectory_id(seed_image_id: str, xy_m: np.ndarray) -> str:
@@ -692,42 +541,10 @@ def _active_positions(positions: dict[str, np.ndarray]) -> np.ndarray:
     )
 
 
-def _remember_positions(recent, time_utc, window_hours: float, positions: dict[str, np.ndarray]) -> None:
-    """Add an image's positions to ``recent``, drop them from older entries and forget expired entries."""
-    limit = window_hours * 3_600.0
-    while recent and (time_utc - recent[0][0]).total_seconds() > limit:
-        recent.popleft()
-    if not positions:
-        return
-    ids = np.array(sorted(positions))
-    for index, (when, old_ids, old_xy) in enumerate(recent):
-        stale = np.isin(old_ids, ids)
-        if stale.any():
-            recent[index] = (when, old_ids[~stale], old_xy[~stale])
-    recent.append((time_utc, ids, np.vstack([positions[identity] for identity in ids])))
-
-
-def _recent_positions(recent, time_utc, window_hours: float, current: dict[str, np.ndarray],
-                      candidates: np.ndarray, radius_m: float) -> np.ndarray:
-    """Latest positions, near the candidates, of trajectories last seen on an earlier image at most
-    ``window_hours`` before and not observed on this image."""
-    limit = window_hours * 3_600.0
-    low, high = candidates.min(axis=0) - radius_m, candidates.max(axis=0) + radius_m
-    here = np.array(sorted(current)) if current else np.empty(0, dtype=str)
-    kept = [np.empty((0, 2), dtype=np.float64)]
-    for when, ids, xy in recent:
-        if (time_utc - when).total_seconds() > limit or not len(ids):
-            continue
-        near = np.all((xy >= low) & (xy <= high), axis=1)
-        if len(here):
-            near &= ~np.isin(ids, here)
-        kept.append(xy[near])
-    return np.vstack(kept)
-
-
-def _lookahead_positions(outgoing_samples, pending, step, ordered_images, latest_step, current, candidates,
+def _predicted_positions(outgoing_samples, step, ordered_images, latest_step, current, candidates,
                          radius_m: float) -> np.ndarray:
-    """Where trajectories that are not on this image but will be continued are now: for every pair
+    """Predicted occupancy: where trajectories that are not on this image but will be continued are
+    now. For every pair
     leaving an earlier image towards a later one, the positions it supports of trajectories whose
     latest position is on its source image, interpolated in time between that position and the
     pair's endpoint."""
@@ -735,7 +552,7 @@ def _lookahead_positions(outgoing_samples, pending, step, ordered_images, latest
     now = ordered_images[step].time_utc
     kept = [np.empty((0, 2), dtype=np.float64)]
     for entry in outgoing_samples.values():
-        source_step, target_step, identities, queries, future = entry
+        source_step, target_step, identities, queries, _future = entry
         if target_step <= step or source_step >= step or not len(identities):
             continue
         if entry[4] is not None and not isinstance(entry[4], tuple):
