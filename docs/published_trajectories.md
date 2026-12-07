@@ -1,6 +1,6 @@
 # Published trajectory dataset (EfficientLoFTR)
 
-`limosat.publish` converts a primary composition (`limosat compose`, see `composition.md`) into the public
+`limosat.publish` converts a primary composition (`limosat compose`, see [composition](composition.md)) into the public
 LiMOSAT-EfficientLoFTR trajectory dataset (schema 1): one CF-1.8 trajectory file in NetCDF4 for a window of the composition (the whole composition, for example January to April 2020, or
 one year of a longer one), with a `manifest.json`. The format deliberately follows the public release of the ORB pipeline
 (`limosat.publish` on the `olivia` branch, schema 2): the same dimensions, ordering, naming, compression, global attributes, manifest
@@ -120,24 +120,12 @@ and keeps 0.5 percentage points more links, but can end a trajectory before its 
 the previous row. It drops 19.6% of the 174.5 million links of January to April 2020 (14.7% side observations and 4.9% that belong
 to branches abandoned at a fork, with their descendants), counted in the manifest (`links_off_chain_not_published`).
 
-**Open question: does reducing to chains help downstream users?** Not decided, so nothing is removed by default. What is known
-(January to April 2020; tests in the limosat-papers analysis `20261125-eloftr-chain-vs-tree`):
-
-- Deformation from 18 to 30 hour links changes little when the dropped links are removed: median 98.5% of the cells survive, r = 0.97 with
-  the full tree (0.965 when the same share of links is removed at random). For 1 to 6 hour links the chain is worse than a random
-  drop of the same size (r = 0.95 against 0.99, north of Greenland and the Nansen Basin only).
-- The dropped links are mostly duplicates: in the Fram Strait 96% of them have a kept observation of the same trajectory within 2 h and
-  about 1 km, in the Beaufort Sea 77%, in the Nansen Basin 50%. Links dropped with no kept neighbour are 1.7%, 5.8% and 6.4% of all links
-  there.
-- To be evaluated before choosing: model integration, drift assessment and deformation estimates with and without the side
-  observations, and whether a per-observation variable carrying the dropped twin's information would serve users better than removal.
-
 ### Quality flags
 
 `quality_flags` is a bit mask on each displacement: bit 0 `EXCEEDS_CONFIGURED_SPEED` (the speed is above the speed the matcher is
 configured for, 43,200 m/day in production) and bit 1 `LOCAL_NEIGHBOUR_REVIEW` (the displacement differs strongly from the other
-displacements between the same two scenes within 20 km). Both are review flags: the displacement is published. Displacements above the
-hard speed limit (60,000 m/day) are rejected by the composition and are not published (none in the January to April 2020 run).
+displacements between the same two scenes within 20 km). Both are review flags: the displacement is published. Since December 2026 the composition rejects displacements above the
+matcher speed, so they are not published and bit 0 is no longer set; files from earlier compositions may carry it.
 Flags never split trajectories.
 
 ## Reader example

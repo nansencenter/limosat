@@ -37,7 +37,7 @@ time, state `created` or `observed`, position basis `seed_grid` or
 `primary_pair_field`, x/y in EPSG:3413 metres, source pair, agreeing matches,
 support radius, maximum residual), `trajectory-extensions-qc-v1.parquet` (one row
 per measured source-to-target link with its QC attributes; `pair_kind` is always
-`primary`), `trajectory-merges-v1.parquet` when merging is on, and
+`primary`), and
 `composition-manifest-v1.json` last. The manifest records the configuration SHA256,
 the matching fingerprint, the producer code hashes, a checksum of the ordered pair
 product set, counts and file checksums. Parquet files carry the schema name, run

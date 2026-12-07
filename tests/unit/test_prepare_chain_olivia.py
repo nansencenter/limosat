@@ -86,12 +86,6 @@ def test_prepared_configuration_is_the_chosen_method(tmp_path):
     assert config.field == FieldConfig()  # the code's defaults are the method
     assert config.matcher.scene_mask_invalid_from == 3
     assert config.trajectories.new_point_exclusion_radius_m == 3_000.0
-    assert config.trajectories.merge_radius_m == 250.0
-    assert config.trajectories.merge_maximum_younger_age_hours == 48.0
-    (tmp_path / "no-merge").mkdir()
-    unmerged = load_config(production_config_file(tmp_path / "no-merge", "--merge-radius-m", "0"))
-    assert unmerged.trajectories.merge_radius_m is None
-    assert unmerged.trajectories.merge_maximum_younger_age_hours is None
     (tmp_path / "no-edge").mkdir()
     plain = load_config(production_config_file(tmp_path / "no-edge", "--edge-drift-m-per-day", "0"))
     assert plain.routing.next_observation_edge_drift_m_per_day is None
