@@ -179,6 +179,30 @@ D is a real fallback: the newest scene's pair could not carry the trajectory and
 reached from the same source as one visit and keep only the later in the chain (removes B and C without losing
 length); (2) forbid D (continue only from the latest position when the latest image had a pair to the target).
 
+## Decisions and the sub-daily sightings (7 Dec 2026, later)
+
+Adopted (commit 93131c6): predicted occupancy is fixed seeding behaviour; merging and the 6 h window are removed with
+their settings and the merges table; one QC speed bound. Recomposing the March week with this code reproduced the
+"lookahead, no merge" run exactly (identical points table). Latest-only continuation stays an experimental setting.
+
+The sightings predicted occupancy gives up (positions of a blocked seed on images where the ice is tracked but the
+tracking trajectory has no position):
+
+- Their links are statistically worse than others, but by tens of metres: deviation from the neighbouring links of
+  the same pair, pack median 46 vs 26 m (rank test p = 1e-10, 95 % interval of the difference 14-27 m), coastal 50
+  vs 33 m (p = 0.002, 5-31 m); > 500 m 8 % vs 3-5 %. MIZ has 3 such links, too few to test.
+- Why the tracking trajectory has no position on that image B (34,383 blocked seeds, blocker found for 91 %; A is the
+  trajectory's previous image, ~24 h before B in the median):
+  - 68 %: a primary pair A -> B was planned but did not carry the trajectory (no field support at its position or
+    an invalid endpoint);
+  - 32 %: A -> B is not a candidate at all (no time or pass exclusion applies: these are ~18-54 h apart, so the
+    overlap thresholds, 5 % and 1,024 km2, or no shared ice cells exclude them);
+  - 0.5 %: a candidate the next-observation selection did not keep.
+  The planner's next-observation rule is therefore not the cause. Routes to put these sightings on the tracking
+  trajectory: for the 68 %, find why A -> B fails there (field gaps at that position, endpoint validity), or place
+  the trajectory on B from the pair B -> C, which is planned in 72 % of cases (solve x_B + d_BC(x_B) = x_C with the
+  sampled endpoint x_C); for the 32 %, lower the overlap thresholds, which adds pairs to match.
+
 ## Suggested order
 
 1. Done: lookahead tested; adopt it and drop the 6 h window and merging (findings 1-2).
