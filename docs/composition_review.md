@@ -76,6 +76,13 @@ that end early.
 
 ## 4. QC that does something
 
+Done on `seed-live-check` (7 Dec): one physical speed bound, the matcher's maximum speed (43.2 km/day), rejects; the
+60 km/day second limit and the "above the configured speed: review" level are gone. The bound stays as a guard for
+interpolated and fallback displacements. Still to do: replace the local review (z > 8 and > 10 km residual, which
+almost never fires) with a calibrated flag on `local_residual_m`.
+
+### Original finding
+
 The matcher discards matches faster than `maximum_speed_m_per_day` (43.2 km/day), so composed links cannot exceed it
 by more than interpolation noise: in the March week no extension exceeded either 43.2 or 60 km/day, so both speed
 rules are inert. The local-neighbour review flagged 1,430 of 4.35 M links. Meanwhile the deviation of a link from the
@@ -83,14 +90,31 @@ median of its neighbours on the same pair (the `local_residual_m` column already
 poor links apart in the seeding tests (median 27 m for all pack links, 82-122 m for the dropped ones). Proposal: one
 QC flag on that residual with a validated threshold, and drop the speed rules (or keep 60 km/day only as an assert).
 
-## 5-6. Inputs that a rematch would simplify
+## 5. Stitched passes (at the next rematch)
 
-Both need new pair products, so do them together at the next rematch rather than separately:
+Stitched passes (trial 6 Dec) remove frame seams, the same-pass endpoint exception and the release twin cut, and make
+`exclude_same_acquisition_pass` automatic. Adopt them at the next rematch and remove that code after testing.
 
-- Stitched passes (trial 6 Dec): removes frame seams, the same-pass endpoint exception and the release twin cut, and
-  `exclude_same_acquisition_pass` becomes automatic.
-- One surface mask: the OSI SAF tile gate (in the matching fingerprint) and the ASI point mask do the same job at
-  different resolutions; use ASI (with the land raster) for tiles, planning cells, endpoints and seeds.
+## 6. Land and open water: one validity rule, upstream filters only to save work
+
+Where the masks act today:
+
+| Where | What | Product | Purpose |
+|---|---|---|---|
+| Matching: tile pixels | inland pixels (>= 1 km) cannot anchor matches | land raster | match quality (not a validity rule) |
+| Matching: tile gate | skip open-water tiles | OSI SAF (10 km) | GPU time |
+| Planning: cells | drop land and open-water cells before choosing pairs | land raster + ASI | fewer pairs |
+| Composition: endpoints | an endpoint on land or open water (target time) is not observed | land raster + ASI | validity |
+| Composition: seeds | no seed on land or open water (seed image time) | land raster + ASI | validity |
+
+The two composition uses are already one rule ("a position must be on ice at its own time", the same gate for
+seeds and endpoints). Planning and the tile gate are not rules about the product but ways to skip work that the
+composition rule would discard anyway. They are only correct if they never drop what composition would keep. The
+tile gate breaks that: it uses a different, coarser product (OSI SAF), so near the ice edge it can skip tiles whose
+positions ASI would accept, and the opposite. Proposal, without building a combined raster: keep one gate object
+(land raster + ASI), evaluated once per image and day and cached, used for validity in composition; at the next rematch
+let the tile gate ask the same gate (conservatively, e.g. any ice in the tile) instead of OSI SAF. The tile-pixel land
+mask stays, since it is about matching quality.
 
 ## 7. Field fallbacks (later)
 
@@ -108,10 +132,57 @@ With rule 1 most such cases come from real drift, not stale positions. Look at t
 before changing it; a radius closer to the grid spacing (3.5-4 km) would give a more regular mesh at a small
 coverage cost at the ice edge.
 
+## Test results (7 Dec 2026, March 2020 week, same pair products)
+
+Code on `seed-live-check` (32f7de0): `seed_lookahead`, `continue_from_latest_only` (both off by default), one QC
+speed bound; `seed_pending_hours` removed. Runs `mar2020-1w-frames-r-*` on Olivia (checkout chain-601b1cb).
+
+| | 6 h window (current) | lookahead | lookahead + 6 h | lookahead, no merge | latest-only + 6 h | lookahead + latest-only, no merge |
+|---|---|---|---|---|---|---|
+| trajectories | 684,312 | 654,360 | 653,029 | 654,350 | 735,145 | 673,683 |
+| positions | 5,037,118 | 4,930,476 | 4,924,520 | 4,933,461 | 4,600,295 | 4,381,642 |
+| merges | 6,074 | 506 | 202 | off | 12,179 | off |
+| positions with another < 1 km / < 2 km | 1.28 / 3.28 % | 0.29 / 1.03 % | 0.21 / 0.90 % | 0.40 / 1.15 % | 3.00 / 6.42 % | 0.18 / 0.79 % |
+| nearest > 6 km | 0.043 % | 0.052 % | 0.050 % | 0.052 % | 0.078 % | 0.104 % |
+| lifetime mean / median (d) | 4.51 / 5.97 | 4.62 / 6.00 | 4.62 / 6.00 | 4.62 / 6.00 | 4.21 / 5.01 | 4.42 / 5.01 |
+| coverage all / pack / MIZ / coastal | .651/.677/.224/.590 | .650/.676/.223/.589 | .650/.676/.223/.588 | .650/.676/.223/.589 | .650/.676/.222/.589 | .648/.674/.221/.586 |
+| avoidable losses /100 track-days | 1.34 | 1.15 | 1.13 | 1.13 | 2.31 | 1.93 |
+| buoy link error median / p90 (m); coastal p90 | 36 / 138; 107 | 36 / 138; 107 | 36 / 138; 107 | 36 / 138; 107 | 35 / 132; 53 | 36 / 130; 53 |
+
+Findings:
+
+- **Lookahead works and supersedes the 6 h window and merging.** Close pairs < 1 km fall from 1.28 % to 0.29-0.40 %,
+  the re-seeds and stale-position seeds almost disappear (pairs < 2.5 km: 45,427 -> 19,393, the rest mostly convergence
+  after seeding), lifetimes are slightly longer, buoy errors unchanged. Adding the 6 h window changes little (0.21 %),
+  and turning merging off changes little (0.40 %, 506 merges were left), so both can go.
+- **Cost of lookahead:** coverage -0.001 (pack, MIZ, coastal). Positions without any lookahead-run position within
+  4.5 km and 3 h: 0.19 % pack, 0.36 % coastal, 0.46 % MIZ. These are mostly intermediate observations of ice that is
+  tracked again later (the blocking trajectory is interpolated, not observed, on that image). Their links deviate a
+  little more from neighbours than average (median 46-50 m vs 26-33 m; > 500 m 8 % vs 3-5 %).
+- **Latest-only in its simple form costs length:** median lifetime 6.0 -> 5.0 days, avoidable losses x1.7, coverage
+  -0.003. By the agreed criterion it is not acceptable as is. But it improves buoy errors (p90 138 -> 130-132 m,
+  coastal p90 107 -> 53 m), so the branches carry error.
+
+Why branches happen (6 h run, 620,424 observations continued from a non-latest position):
+
+| Case | Share | Typical timing | Link quality (12-30 h links: median / p90 / > 500 m from neighbours) |
+|---|---|---|---|
+| A: normal, from the latest position | - | - | 33 m / 215 m / 4.2 % |
+| B: latest image has no planned pairs | 12 % | latest 0.8 h before the target, source ~24 h | 36 / 247 / 4.8 % |
+| C: no pair from the latest image to this target | 77 % | latest 0.8 h before the target, source ~24 h | 34 / 250 / 4.8 % |
+| D: pair from the latest image planned but it did not carry the trajectory | 11 % | latest ~10 h before the target | 73 / 795 / 11.6 % |
+
+B and C (89 %) are one visit seen twice: the ice is imaged on two scenes ~50 min apart (no pair is planned under 1 h),
+both reached from the same earlier scene. Their links are as good as normal ones; the branch is only bookkeeping.
+D is a real fallback: the newest scene's pair could not carry the trajectory and an older one did; those links are
+2-3x more often inconsistent with their neighbours. Proposal to test next: (1) treat two observations < 1 h apart
+reached from the same source as one visit and keep only the later in the chain (removes B and C without losing
+length); (2) forbid D (continue only from the latest position when the latest image had a pair to the target).
+
 ## Suggested order
 
-1. Build rule 1 (lookahead) and test it on the March week, with merging on and off (findings 1-2).
-2. Latest-only test (3).
+1. Done: lookahead tested; adopt it and drop the 6 h window and merging (findings 1-2).
+2. Done: latest-only tested (too costly as is); next the visit rule and forbidding fallback continuations (3).
 3. QC simplification (4): small, can go with 1.
 4. At the next rematch: stitched passes and one surface mask (5-6).
 5. Later: field estimator (7) and radius (8).
