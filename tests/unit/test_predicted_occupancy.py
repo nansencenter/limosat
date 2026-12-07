@@ -49,20 +49,36 @@ def test_trajectories_no_pair_will_continue_do_not_block_seeds():
     assert _created(edges, images)[:3] == [4, 0, 4]
 
 
-def test_latest_only_continuation_does_not_branch():
-    """a -> b and a -> c; b -> c is not planned. Without the rule c continues the trajectories from a (their
-    position before b), making a tree; with it they have no row on c."""
+def _rows(images, edges, latest_only):
+    batches = list(iter_global_trajectory_batches(
+        edges, images, _settings(),
+        TrajectoryConfig(new_point_exclusion_radius_m=500.0, continue_from_latest_only=latest_only)))
+    points = [p for batch in batches for p in batch.points]
+    extensions = [e for batch in batches for e in batch.extensions]
+    return points, extensions
+
+
+def test_latest_only_continuation_does_not_continue_from_an_older_position():
+    """a -> b and a -> c, c a day after b; b -> c is not planned. Without the rule c continues the trajectories
+    from a (their position before b), so they fork; with it they have no row on c."""
     edges = [FieldEdge(_field("a", "b", 0, [10.0, 0.0])),
              FieldEdge(_field("a", "c", 0, [20.0, 0.0], target_step=2))]
+    images = _images(24, 48)
+    assert sum(p.image_id == "c" for p in _rows(images, edges, False)[0]) == 4
+    assert sum(p.image_id == "c" for p in _rows(images, edges, True)[0]) == 0
 
-    def observed_on_c(latest_only):
-        batches = list(iter_global_trajectory_batches(
-            edges, _images(24, 48), _settings(),
-            TrajectoryConfig(new_point_exclusion_radius_m=500.0, continue_from_latest_only=latest_only)))
-        return sum(p.state == "observed" for p in batches[2].points)
 
-    assert observed_on_c(False) == 4
-    assert observed_on_c(True) == 0
+def test_observation_under_an_hour_later_replaces_the_latest_one():
+    """b and c overlap 50 min apart (no pair between them); both are reached from a. With latest-only
+    continuation each trajectory keeps one observation of that visit, the later (c), reached from a."""
+    edges = [FieldEdge(_field("a", "b", 0, [10.0, 0.0])),
+             FieldEdge(_field("a", "c", 0, [20.0, 0.0], target_step=1 + 50 / 60 / 24))]
+    images = _images(24, 24 + 50 / 60)
+    points, extensions = _rows(images, edges, True)
+    assert [p.image_id for p in points if p.state == "observed"] == ["c"] * 4
+    assert {(e.source_image_id, e.target_image_id) for e in extensions} == {("a", "c")}
+    points, _ = _rows(images, edges, False)
+    assert sum(p.state == "observed" for p in points) == 8
 
 
 def _config(tmp_path, trajectories):
