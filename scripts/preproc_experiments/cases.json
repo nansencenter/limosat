@@ -1,0 +1,9 @@
+{"windows": {"jan": ["2020-01-06", "2020-01-13"], "aug": ["2020-08-01", "2020-08-08"]},
+ "note": "Centres in km, EPSG:3413; 400 km boxes. Chosen from production pair products (store 1cecfae0) for the same weeks: share of field nodes with an estimate, matches per pair, deformation proxy (casemap.png). August AOIs are limited to the Atlantic sector because Vega holds raw frames there only (244 of the 532 production frames for 1-7 Aug).",
+ "aois": [
+  {"id": "P1-fram", "kind": "MIZ + coastal shear (East Greenland)", "centre_km": [700, -950], "size_km": 400, "windows": ["jan", "aug"]},
+  {"id": "P2-beaufort-shear", "kind": "shear zone (Beaufort / Banks Island)", "centre_km": [-1750, 0], "size_km": 400, "windows": ["jan"]},
+  {"id": "P4-nansen-barents", "kind": "MIZ + high deformation (winter), melt pack near the ice edge (summer)", "centre_km": [900, -100], "size_km": 400, "windows": ["jan", "aug"]},
+  {"id": "R1-pacific-pack", "kind": "reference", "centre_km": [-550, 400], "size_km": 400, "windows": ["jan"]},
+  {"id": "R2-north-greenland-pack", "kind": "reference", "centre_km": [0, -450], "size_km": 400, "windows": ["jan", "aug"]}
+ ]}

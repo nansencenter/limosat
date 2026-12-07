@@ -1,0 +1,169 @@
+"""Preprocessing experiment, step 1 (CPU, Vega): one raw Sentinel-1 EW GRDM frame -> one 2-band GeoTIFF per arm.
+
+Every arm shares the production chain except the signal in band 1: calibrated sigma0 (Nansat sentinel1_l1),
+2x2 mean to 80 m, the same GCP geometry (n.resize(0.5)), the same band-2 mask, uint8, then CLAHE 2.0 / 64 px
+(the production post-VAE step). Arms:
+  vae       production recipe (calibrated_local_ref_global_fixed: VAE mu[:,0], fixed range, CLAHE 2.0)
+  vae_hvden the same VAE fed with thermally denoised HV (s1denoise, ESA annotation noise for IPF >= 2.9)
+  hh        10 log10 sigma0_HH, fixed dB range
+  hv        10 log10 sigma0_HV as delivered (noise floor included), fixed dB range
+  hvden     10 log10 denoised sigma0_HV, fixed dB range
+  hh_lee    as hh after a 5x5 Lee speckle filter (linear sigma0, ENL 10 after the 2x2 mean): summer HH has low contrast
+The VAE functions are imported from arktalas_vae/preprocess.py (ARKTALAS_VAE_REPO), so the vae arm is the production
+code path; step 0 checks it reproduces the staged production scenes. A stats JSON per frame records dB percentiles
+(used once to fix the dB ranges for all scenes and both seasons).
+
+Usage: python make_arms.py OUT_ROOT FRAME [FRAME ...] [--arms vae,hh,...] [--workers N]
+Output: OUT_ROOT/<arm>/<scene>.tiff, OUT_ROOT/stats/<scene>.json"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import traceback
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+ARMS = ("vae", "vae_hvden", "hh", "hv", "hvden", "hh_lee")
+# Production recipe (arktalas-deployment configs/preprocess_recipe_calibrated_local_ref_global_fixed.env).
+VAE_RECIPE = dict(weights="weights/calibrated_local_ref_global_fixed_best.pth",
+                  norm="data/calibrated_local_ref_global_fixed_norm_64.npz", grid=64, layers=2, hidden=24,
+                  lo=-1.4830764532089233, hi=1.2564970254898071, clahe_clip=2.0)
+# dB ranges for the single-polarisation arms, one range per arm for every scene (pairs stay comparable in time).
+# From the 0.5-99.5 % dB percentiles of three smoke-test frames (Jan pack, Aug pack, Aug Fram), with margin;
+# step 0 re-checks them on the pooled stats of all case frames before the arms are made.
+DB_RANGE = {"hh": (-33.0, -5.0), "hv": (-35.0, -16.0), "hvden": (-46.0, -16.0), "hh_lee": (-33.0, -5.0)}
+
+_state = {}
+
+
+def _init(repo: str, db_range: dict):
+    sys.path.insert(0, repo)
+    os.environ.setdefault("MOD44WPATH", str(Path(repo) / "data" / "MOD44W"))
+    import torch
+    torch.set_num_threads(2)
+    import preprocess as pp  # arktalas_vae, the production version (Olivia/Vega preprocess.py b91ae1a5)
+    pp._creation_opts[:] = ["COMPRESS=LZW", "TILED=YES", "BLOCKXSIZE=512", "BLOCKYSIZE=512", "NUM_THREADS=1"]
+    model, xmean, xstd = pp.load_vae_model(
+        str(Path(repo) / VAE_RECIPE["weights"]), grid_size=VAE_RECIPE["grid"], n_layers=VAE_RECIPE["layers"],
+        hidden_size=VAE_RECIPE["hidden"], device="cpu", norm_file=str(Path(repo) / VAE_RECIPE["norm"]))
+    _state.update(pp=pp, model=model, xmean=xmean, xstd=xstd, db_range=db_range)
+
+
+def _db_uint8(linear: np.ndarray, lo: float, hi: float, clahe) -> np.ndarray:
+    with np.errstate(divide="ignore", invalid="ignore"):
+        db = 10.0 * np.log10(np.where(linear > 0, linear, np.nan))
+    scaled = np.where(np.isfinite(db), (db - lo) * 255.0 / (hi - lo), 0.0)
+    image = np.clip(scaled, 0, 255).astype(np.uint8)
+    return clahe.apply(image)
+
+
+def _lee(linear: np.ndarray, size: int = 5, enl: float = 10.0) -> np.ndarray:
+    from scipy import ndimage as ndi
+    x = np.where(np.isfinite(linear), linear, 0.0).astype(np.float32)
+    mean = ndi.uniform_filter(x, size)
+    variance = np.maximum(ndi.uniform_filter(x * x, size) - mean * mean, 0.0)
+    cu2 = 1.0 / enl
+    with np.errstate(divide="ignore", invalid="ignore"):
+        k = np.clip((variance - cu2 * mean * mean) / (variance * (1.0 + cu2)), 0.0, 1.0)
+    return np.where(np.isfinite(linear), mean + np.nan_to_num(k) * (x - mean), np.nan)
+
+
+def _percentiles(linear: np.ndarray, valid: np.ndarray) -> list[float]:
+    values = linear[valid & np.isfinite(linear) & (linear > 0)]
+    if values.size == 0:
+        return []
+    values = values[:: max(1, values.size // 2_000_000)]
+    return [float(v) for v in np.percentile(10.0 * np.log10(values), (0.5, 1, 5, 50, 95, 99, 99.5))]
+
+
+def process(task):
+    frame, out_root, arms = task
+    pp, model = _state["pp"], _state["model"]
+    scene = pp.scene_stem(frame)
+    outputs = {arm: Path(out_root) / arm / f"{scene}.tiff" for arm in arms}
+    if all(path.exists() for path in outputs.values()):
+        return scene, "exists", 0.0
+    start = time.time()
+    try:
+        from nansat import Nansat
+        from scipy import ndimage as ndi
+        n = Nansat(frame, mapper="sentinel1_l1")
+        n.reproject_gcps()
+        n.vrt.tps = True
+        wm = ndi.maximum_filter(n.watermask()[1][::2, ::2], size=100)
+        hh_band, hv_band, ia_band = pp._select_calibrated_input_bands(n, frame)
+        hh_full = np.asarray(n[hh_band], dtype=np.float32)
+        hv_full = np.asarray(n[hv_band], dtype=np.float32)
+        ia = np.asarray(n[ia_band], dtype=np.float32)[::2, ::2]
+        hh, hv = pp._downsample_mean_2x2(hh_full), pp._downsample_mean_2x2(hv_full)
+        del hh_full
+        hvden = None
+        if {"vae_hvden", "hvden"} & set(arms):
+            hvden = pp._downsample_mean_2x2(pp.apply_hv_thermal_denoising(hv_full, frame, mode="auto"))
+        del hv_full
+        runtime_wm = wm  # production exports the dilated MOD44W watermask as band 2
+        try:
+            n.resize(0.5)
+        except Exception:
+            pass
+        clahe = pp.cv2.createCLAHE(clipLimit=VAE_RECIPE["clahe_clip"], tileGridSize=(VAE_RECIPE["grid"],) * 2)
+        images = {}
+        for arm in arms:
+            if arm in ("vae", "vae_hvden"):
+                images[arm] = pp.infer_scene_uint8(
+                    sar_hh=hh, sar_hv=hv if arm == "vae" else hvden, ia=ia, wm=wm, vae=model,
+                    xmean=_state["xmean"], xstd=_state["xstd"], export_scaling_mode="fixed_range",
+                    fixed_export_lo=VAE_RECIPE["lo"], fixed_export_hi=VAE_RECIPE["hi"], post_vae_clahe=True,
+                    clahe_clip_limit=VAE_RECIPE["clahe_clip"], clahe_grid_size=VAE_RECIPE["grid"])
+            else:
+                linear = _lee(hh) if arm == "hh_lee" else {"hh": hh, "hv": hv, "hvden": hvden}[arm]
+                images[arm] = _db_uint8(linear, *_state["db_range"][arm], clahe)
+        for arm, image in images.items():
+            outputs[arm].parent.mkdir(parents=True, exist_ok=True)
+            pp.export_scene_uint8(n=n, fused_uint8=image, wm=runtime_wm, ofile=str(outputs[arm]), export_mask_band=True)
+        valid = wm < 2
+        stats = {"scene": scene, "frame": frame, "seconds": time.time() - start,
+                 "db_percentiles": {"p": [0.5, 1, 5, 50, 95, 99, 99.5], "hh": _percentiles(hh, valid),
+                                    "hv": _percentiles(hv, valid),
+                                    "hvden": _percentiles(hvden, valid) if hvden is not None else []}}
+        (Path(out_root) / "stats").mkdir(parents=True, exist_ok=True)
+        (Path(out_root) / "stats" / f"{scene}.json").write_text(json.dumps(stats))
+        return scene, "ok", time.time() - start
+    except Exception as error:  # one bad frame must not stop the batch
+        traceback.print_exc()
+        return scene, f"failed: {error}", time.time() - start
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("out_root")
+    parser.add_argument("frames", nargs="+", help="raw .zip / .SAFE paths, or one text file listing them")
+    parser.add_argument("--arms", default=",".join(ARMS))
+    parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--db-ranges", help="JSON file {arm: [lo, hi]} fixed in step 0")
+    parser.add_argument("--repo", default=os.environ.get("ARKTALAS_VAE_REPO", str(Path.home() / "arktalas_vae")))
+    args = parser.parse_args()
+    frames = args.frames
+    if len(frames) == 1 and frames[0].endswith(".txt"):
+        frames = [line.strip() for line in Path(frames[0]).read_text().splitlines() if line.strip()]
+    arms = tuple(a for a in args.arms.split(",") if a)
+    unknown = set(arms) - set(ARMS)
+    if unknown:
+        raise SystemExit(f"unknown arms {sorted(unknown)}")
+    db_range = dict(DB_RANGE)
+    if args.db_ranges:
+        db_range.update({k: tuple(v) for k, v in json.loads(Path(args.db_ranges).read_text()).items()})
+    tasks = [(f, args.out_root, arms) for f in frames]
+    with ProcessPoolExecutor(args.workers, initializer=_init, initargs=(args.repo, db_range),
+                             max_tasks_per_child=20) as pool:
+        for k, (scene, status, seconds) in enumerate(pool.map(process, tasks)):
+            print(f"{k + 1}/{len(tasks)} {scene} {status} {seconds:.0f} s", flush=True)
+
+
+if __name__ == "__main__":
+    main()
