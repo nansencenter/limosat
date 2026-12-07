@@ -49,12 +49,11 @@ def compose_primary(
         if path.exists():
             raise FileExistsError(path)
 
-    qc = qc_config or ExtensionQCConfig(
-        configured_speed_m_per_day=config.matcher.maximum_speed_m_per_day,
-        hard_speed_m_per_day=max(
-            60_000.0, config.matcher.maximum_speed_m_per_day
-        ),
-    )
+    # One physical bound: the matcher's maximum speed (43.2 km/day in production). Matching
+    # already discards faster matches, so this only catches interpolation or fallback outliers
+    # (none in 1-8 Mar 2020); the former second limit of 60 km/day never applied.
+    speed = config.matcher.maximum_speed_m_per_day
+    qc = qc_config or ExtensionQCConfig(configured_speed_m_per_day=speed, hard_speed_m_per_day=speed)
     catalogue = load_catalogue(config.catalogue, config.analysis_epsg)
     plan = run_plan(config, catalogue)
     primary = tuple(item for item in plan.pairs if item.selection == "primary")

@@ -309,21 +309,21 @@ class TrajectoryConfig:
     # 6 h removed them and most other pairs < 1 km apart without changing coverage or buoy
     # errors (March 2020 week); positions older than that are stale (ice drifts km a day).
     seed_live_window_hours: float | None = 6.0
-    # Also count trajectories last seen at most this many hours before whose image still has
-    # pair fields to later images (they can still be continued), at their last position moved
-    # on with their last measured velocity (without one, the median velocity of nearby
-    # trajectories that have one; as last seen if there are none). None: off. Experimental:
-    # aimed at reseeds on ice whose trajectory is waiting for a longer pair (slow ice, daily
-    # revisits), which a short window misses.
-    seed_pending_hours: float | None = None
+    # Seed exclusion also counts trajectories not on this image that a pair already sampled
+    # will continue, at their position interpolated in time between their latest position and
+    # that pair's endpoint (composition has every pair field before it starts).
+    seed_lookahead: bool = False
+    # Continue a trajectory only from its latest position. Otherwise the best incoming pair may
+    # start from an earlier position (14 % of observations in 1-8 Mar 2020, mostly where the
+    # latest position is on a scene < 1 h before the target, a pair never planned), which makes
+    # trees that the publisher reduces to one chain.
+    continue_from_latest_only: bool = False
 
     def __post_init__(self) -> None:
         if self.merge_maximum_younger_age_hours is not None and not self.merge_maximum_younger_age_hours > 0:
             raise ValueError("merge_maximum_younger_age_hours must be positive")
         if self.seed_live_window_hours is not None and not self.seed_live_window_hours > 0:
             raise ValueError("seed_live_window_hours must be positive")
-        if self.seed_pending_hours is not None and not self.seed_pending_hours > 0:
-            raise ValueError("seed_pending_hours must be positive")
         if self.new_point_exclusion_radius_m <= 0:
             raise ValueError("new_point_exclusion_radius_m must be positive")
         if self.merge_radius_m is not None and not 0 < self.merge_radius_m < self.new_point_exclusion_radius_m:

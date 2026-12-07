@@ -341,13 +341,16 @@ def compose_batches(
     created_step: dict[str, int] = {}
     young_steps: dict[str, list[int]] = {}
     live_window = trajectory_config.seed_live_window_hours
-    pending_hours = trajectory_config.seed_pending_hours
-    remember_hours = max(live_window or 0.0, pending_hours or 0.0)
-    # Latest positions of trajectories on earlier images within remember_hours, newest last:
-    # (time, step, identities, xy, velocity in m/s or 0); an identity is kept only in the
-    # newest entry that has it.
-    recent: deque[tuple[datetime, int, np.ndarray, np.ndarray, np.ndarray]] = deque()
-    velocity: dict[str, np.ndarray] = {}
+    # Latest positions of trajectories on earlier images within live_window, newest last:
+    # (time, identities, xy); an identity is kept only in the newest entry that has it.
+    recent: deque[tuple[datetime, np.ndarray, np.ndarray]] = deque()
+    lookahead = trajectory_config.seed_lookahead
+    latest_only = trajectory_config.continue_from_latest_only
+    # The image of each trajectory's latest position (latest-only continuation, lookahead).
+    latest_step: dict[str, int] = {}
+    # Pairs leaving finished images, until their target: source step, target step, the
+    # identities and positions they were sampled at, and (once read) the supported ones.
+    outgoing_samples: dict[str, list] = {}
     last_use: dict[int, int] = {}
     for source, target, _spec in indexed:
         last_use[source] = max(last_use.get(source, target), target)
@@ -380,16 +383,18 @@ def compose_batches(
                      _valid_targets(values, positions[source_step], target_validity), edge)
                     for source_step, source_time, values, edge in samples
                 ]
+            if latest_only:
+                samples = [
+                    (source_step, source_time, _latest_only(values, source_step, latest_step), edge)
+                    for source_step, source_time, values, edge in samples
+                ]
             chosen = _choose(samples, merged)
             for identity in sorted(chosen):
                 continuation = chosen[identity]
                 source_xy = positions[continuation.source_step][identity]
                 xy = source_xy + continuation.displacement_m
                 positions[step][identity] = xy
-                if pending_hours is not None:
-                    elapsed = (image.time_utc - ordered_images[continuation.source_step].time_utc).total_seconds()
-                    if elapsed > 0:
-                        velocity[identity] = continuation.displacement_m / elapsed
+                latest_step[identity] = step
                 points.append(
                     _point(
                         identity,
@@ -473,12 +478,15 @@ def compose_batches(
                     np.asarray(seed_filter_factory(image)(candidates), dtype=bool)
                 ]
             occupancy = _active_positions(positions[step])
-            if remember_hours and len(candidates):
+            if live_window is not None and len(candidates):
                 occupancy = np.vstack([occupancy, _recent_positions(
                     recent, image.time_utc, live_window, positions[step], candidates,
                     trajectory_config.new_point_exclusion_radius_m,
-                    pending_hours=pending_hours,
-                    pending=lambda earlier: last_use.get(earlier, -1) > step,
+                )])
+            if lookahead and len(candidates):
+                occupancy = np.vstack([occupancy, _lookahead_positions(
+                    outgoing_samples, pending, step, ordered_images, latest_step, positions[step],
+                    candidates, trajectory_config.new_point_exclusion_radius_m,
                 )])
             for xy in _exclude_occupied(
                 candidates,
@@ -490,6 +498,7 @@ def compose_batches(
                     continue
                 identities.add(identity)
                 positions[step][identity] = xy
+                latest_step[identity] = step
                 observations[identity] = 1
                 if young_hours is not None:
                     created_step[identity] = step
@@ -506,6 +515,9 @@ def compose_batches(
             )
             for _source_step, target_step, spec in outgoing_by_source[step]:
                 pending[spec.pair_id] = submit(spec.pair_id, identities_here, queries, target_step)
+                if lookahead:
+                    outgoing_samples[spec.pair_id] = [step, target_step, identities_here, queries,
+                                                      pending[spec.pair_id]]
         yield TrajectoryBatch(
             points=tuple(sorted(points, key=lambda point: point.trajectory_id)),
             extensions=tuple(
@@ -519,9 +531,10 @@ def compose_batches(
             ),
             merges=tuple(sorted(merges, key=lambda event: event.trajectory_id)),
         )
-        if remember_hours:
-            _remember_positions(recent, image.time_utc, remember_hours, positions[step], step, velocity)
-            velocity.clear()
+        if live_window is not None:
+            _remember_positions(recent, image.time_utc, live_window, positions[step])
+        for _source_step, _target_step, spec in incoming_by_target.get(step, ()):
+            outgoing_samples.pop(spec.pair_id, None)
         for source_step, target_step in tuple(last_use.items()):
             if target_step == step:
                 positions[source_step].clear()
@@ -679,78 +692,87 @@ def _active_positions(positions: dict[str, np.ndarray]) -> np.ndarray:
     )
 
 
-def _remember_positions(recent, time_utc, window_hours: float, positions: dict[str, np.ndarray],
-                       step: int = -1, velocity: dict[str, np.ndarray] | None = None) -> None:
-    """Add an image's positions (and the velocities of its continuations) to ``recent``, drop them
-    from older entries and forget expired entries."""
+def _remember_positions(recent, time_utc, window_hours: float, positions: dict[str, np.ndarray]) -> None:
+    """Add an image's positions to ``recent``, drop them from older entries and forget expired entries."""
     limit = window_hours * 3_600.0
     while recent and (time_utc - recent[0][0]).total_seconds() > limit:
         recent.popleft()
     if not positions:
         return
     ids = np.array(sorted(positions))
-    for index, (when, earlier, old_ids, old_xy, old_v) in enumerate(recent):
+    for index, (when, old_ids, old_xy) in enumerate(recent):
         stale = np.isin(old_ids, ids)
         if stale.any():
-            recent[index] = (when, earlier, old_ids[~stale], old_xy[~stale], old_v[~stale])
-    zero = np.zeros(2)
-    velocity = velocity or {}
-    recent.append((time_utc, step, ids, np.vstack([positions[identity] for identity in ids]),
-                   np.vstack([velocity.get(identity, zero) for identity in ids])))
+            recent[index] = (when, old_ids[~stale], old_xy[~stale])
+    recent.append((time_utc, ids, np.vstack([positions[identity] for identity in ids])))
 
 
-def _recent_positions(recent, time_utc, window_hours: float | None, current: dict[str, np.ndarray],
-                      candidates: np.ndarray, radius_m: float, *, pending_hours: float | None = None,
-                      pending=lambda earlier: False) -> np.ndarray:
-    """Positions, near the candidates, of trajectories not observed on this image: the latest
-    position of those last seen on an earlier image at most ``window_hours`` before and, at most
-    ``pending_hours`` before, of those whose image still has pair fields to later images (they can
-    still be continued), moved on with their last measured velocity or, without one (a seed not
-    yet continued), the median velocity of the nearest trajectories that have one."""
+def _recent_positions(recent, time_utc, window_hours: float, current: dict[str, np.ndarray],
+                      candidates: np.ndarray, radius_m: float) -> np.ndarray:
+    """Latest positions, near the candidates, of trajectories last seen on an earlier image at most
+    ``window_hours`` before and not observed on this image."""
+    limit = window_hours * 3_600.0
     low, high = candidates.min(axis=0) - radius_m, candidates.max(axis=0) + radius_m
     here = np.array(sorted(current)) if current else np.empty(0, dtype=str)
     kept = [np.empty((0, 2), dtype=np.float64)]
-    waiting = []
-    for when, earlier, ids, xy, v in recent:
-        if not len(ids):
+    for when, ids, xy in recent:
+        if (time_utc - when).total_seconds() > limit or not len(ids):
             continue
-        age = (time_utc - when).total_seconds()
-        if window_hours is not None and age <= window_hours * 3_600.0:
-            near = np.all((xy >= low) & (xy <= high), axis=1)
-            if len(here):
-                near &= ~np.isin(ids, here)
-            kept.append(xy[near])
-        elif pending_hours is not None and age <= pending_hours * 3_600.0 and pending(earlier):
-            reach = _PENDING_NEIGHBOUR_M + 2.0 * 3_600.0 * pending_hours
-            near = np.all((xy >= low - reach) & (xy <= high + reach), axis=1)
-            if len(here):
-                near &= ~np.isin(ids, here)
-            if near.any():
-                waiting.append((age, xy[near], v[near]))
-    if waiting:
-        xy = np.vstack([w[1] for w in waiting]); v = np.vstack([w[2] for w in waiting])
-        age = np.concatenate([np.full(len(w[1]), w[0]) for w in waiting])
-        known = np.any(v != 0.0, axis=1)
-        if known.any() and not known.all():
-            count = min(_PENDING_NEIGHBOURS, int(known.sum()))
-            distance, index = cKDTree(xy[known]).query(xy[~known], k=count)
-            distance, index = distance.reshape(-1, count), index.reshape(-1, count)
-            borrowed = np.full((len(index), 2), 0.0)
-            for row in range(len(index)):
-                use = distance[row] <= _PENDING_NEIGHBOUR_M
-                if use.any():
-                    borrowed[row] = np.median(v[known][index[row][use]], axis=0)
-            v = v.copy(); v[~known] = borrowed
-        where = xy + v * age[:, None]
-        near = np.all((where >= low) & (where <= high), axis=1)
-        kept.append(where[near])
+        near = np.all((xy >= low) & (xy <= high), axis=1)
+        if len(here):
+            near &= ~np.isin(ids, here)
+        kept.append(xy[near])
     return np.vstack(kept)
 
 
-# A pending seed without a velocity of its own moves with the median velocity of up to this
-# many trajectories that have one, within this distance.
-_PENDING_NEIGHBOURS = 8
-_PENDING_NEIGHBOUR_M = 25_000.0
+def _lookahead_positions(outgoing_samples, pending, step, ordered_images, latest_step, current, candidates,
+                         radius_m: float) -> np.ndarray:
+    """Where trajectories that are not on this image but will be continued are now: for every pair
+    leaving an earlier image towards a later one, the positions it supports of trajectories whose
+    latest position is on its source image, interpolated in time between that position and the
+    pair's endpoint."""
+    low, high = candidates.min(axis=0) - radius_m, candidates.max(axis=0) + radius_m
+    now = ordered_images[step].time_utc
+    kept = [np.empty((0, 2), dtype=np.float64)]
+    for entry in outgoing_samples.values():
+        source_step, target_step, identities, queries, future = entry
+        if target_step <= step or source_step >= step or not len(identities):
+            continue
+        if entry[4] is not None and not isinstance(entry[4], tuple):
+            values = entry[4].result()
+            index = np.searchsorted(np.asarray(identities), np.asarray(values.identities)) \
+                if values.identities else np.empty(0, dtype=int)
+            entry[4] = (np.asarray(values.identities), queries[index] if len(index) else np.empty((0, 2)),
+                        values.displacement_m)
+        ids, start, displacement = entry[4]
+        if not len(ids):
+            continue
+        source_time = ordered_images[source_step].time_utc
+        fraction = (now - source_time).total_seconds() / (
+            ordered_images[target_step].time_utc - source_time).total_seconds()
+        where = start + displacement * fraction
+        near = np.all((where >= low) & (where <= high), axis=1)
+        if not near.any():
+            continue
+        keep = [i for i in np.flatnonzero(near)
+                if latest_step.get(ids[i]) == source_step and ids[i] not in current]
+        if keep:
+            kept.append(where[keep])
+    return np.vstack(kept)
+
+
+def _latest_only(values: PairSamples, source_step: int, latest_step: dict[str, int]) -> PairSamples:
+    """The samples of trajectories whose latest position is on the pair's source image."""
+    if not values.identities:
+        return values
+    keep = np.array([latest_step.get(identity) == source_step for identity in values.identities])
+    if keep.all():
+        return values
+    return PairSamples(
+        values.pair_id, tuple(np.asarray(values.identities, dtype=object)[keep]),
+        values.displacement_m[keep], values.selected_matches[keep], values.support_radius_m[keep],
+        values.maximum_residual_m[keep], values.product,
+    )
 
 
 def _exclude_occupied(candidates, occupancy, radius_m: float) -> np.ndarray:

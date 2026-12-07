@@ -46,9 +46,9 @@ def test_live_window_configuration():
         TrajectoryConfig(seed_live_window_hours=0.0)
 
 
-def _pending_seeds(pending):
+def _lookahead_seeds(lookahead, window=None):
     """a seeds; its only pair goes to c two days later. b, a day after a, offers the same nodes: the trajectories
-    from a are not on b but can still be continued to c."""
+    from a are not on b but the pair a -> c will continue them."""
     images = [ImageRecord("a", Path("/tmp/unused.tif"), START, "c"),
               ImageRecord("b", Path("/tmp/unused.tif"), START + timedelta(days=1), "c"),
               ImageRecord("c", Path("/tmp/unused.tif"), START + timedelta(days=2), "c")]
@@ -56,26 +56,45 @@ def _pending_seeds(pending):
              FieldEdge(_field("b", "c", 1, [10.0, 0.0], target_step=2))]
     batches = list(iter_global_trajectory_batches(
         edges, images, _settings(),
-        TrajectoryConfig(new_point_exclusion_radius_m=500.0, merge_radius_m=None, seed_live_window_hours=6.0,
-                         seed_pending_hours=pending),
+        TrajectoryConfig(new_point_exclusion_radius_m=500.0, merge_radius_m=None, seed_live_window_hours=window,
+                         seed_lookahead=lookahead),
     ))
     return [sum(p.state == "created" for p in batch.points) for batch in batches]
 
 
-def test_pending_trajectories_block_reseeding_a_day_later():
-    assert _pending_seeds(None)[:2] == [4, 4]
-    assert _pending_seeds(48.0)[:2] == [4, 0]
-    assert _pending_seeds(12.0)[:2] == [4, 4]
+def test_lookahead_blocks_reseeding_ice_that_a_pair_will_continue():
+    assert _lookahead_seeds(False, 6.0)[:2] == [4, 4]
+    assert _lookahead_seeds(True)[:2] == [4, 0]
 
 
-def test_pending_seed_without_velocity_moves_with_its_neighbours():
-    from limosat.trajectory import _recent_positions
-    t0 = START
-    recent = [(t0, 0, np.array(["moving", "seed"]), np.array([[0.0, 0.0], [10_000.0, 0.0]]),
-               np.array([[0.1, 0.0], [0.0, 0.0]]))]
-    later = t0 + timedelta(hours=10)          # 3.6 km at 0.1 m/s
-    got = _recent_positions(recent, later, 6.0, {}, np.array([[13_600.0, 0.0], [3_600.0, 0.0]]), 3_000.0,
-                            pending_hours=48.0, pending=lambda earlier: True)
-    np.testing.assert_allclose(sorted(got[:, 0]), [3_600.0, 13_600.0])
-    assert _recent_positions(recent, later, 6.0, {}, np.array([[13_600.0, 0.0]]), 3_000.0,
-                             pending_hours=48.0, pending=lambda earlier: False).shape == (0, 2)
+def test_lookahead_ignores_trajectories_no_pair_supports():
+    images = [ImageRecord("a", Path("/tmp/unused.tif"), START, "c"),
+              ImageRecord("b", Path("/tmp/unused.tif"), START + timedelta(days=1), "c"),
+              ImageRecord("c", Path("/tmp/unused.tif"), START + timedelta(days=2), "c")]
+    edges = [FieldEdge(_field("a", "c", 0, [10.0, 0.0], available=[False] * 4, target_step=2)),
+             FieldEdge(_field("b", "c", 1, [10.0, 0.0], target_step=2))]
+    batches = list(iter_global_trajectory_batches(
+        edges, images, _settings(),
+        TrajectoryConfig(new_point_exclusion_radius_m=500.0, merge_radius_m=None, seed_live_window_hours=None,
+                         seed_lookahead=True),
+    ))
+    assert sum(p.state == "created" for p in batches[1].points) == 4
+
+
+def test_latest_only_continuation_does_not_branch():
+    """a -> b and a -> c; b -> c is not planned. Without the rule c continues the trajectories from a (their
+    position before b), making a tree; with it they have no row on c."""
+    images = [ImageRecord("a", Path("/tmp/unused.tif"), START, "c"),
+              ImageRecord("b", Path("/tmp/unused.tif"), START + timedelta(days=1), "c"),
+              ImageRecord("c", Path("/tmp/unused.tif"), START + timedelta(days=2), "c")]
+    edges = [FieldEdge(_field("a", "b", 0, [10.0, 0.0])),
+             FieldEdge(_field("a", "c", 0, [20.0, 0.0], target_step=2))]
+    def observed_on_c(latest_only):
+        batches = list(iter_global_trajectory_batches(
+            edges, images, _settings(),
+            TrajectoryConfig(new_point_exclusion_radius_m=500.0, merge_radius_m=None,
+                             continue_from_latest_only=latest_only),
+        ))
+        return sum(p.state == "observed" for p in batches[2].points)
+    assert observed_on_c(False) == 4
+    assert observed_on_c(True) == 0
