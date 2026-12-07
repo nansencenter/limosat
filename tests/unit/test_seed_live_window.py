@@ -1,0 +1,42 @@
+from datetime import timedelta
+
+import numpy as np
+import pytest
+
+from limosat import FieldEdge, ImageRecord, TrajectoryConfig
+from limosat.trajectory import iter_global_trajectory_batches
+from test_trajectories import START, _field, _settings
+from pathlib import Path
+
+
+def _seeds(second_after_hours, window):
+    """Images a and b overlap and are `second_after_hours` apart, with no pair between them (pairs under
+    1 h are never planned); both have a pair to c a day later, so both offer the same seed nodes."""
+    b_day = second_after_hours / 24.0
+    images = [ImageRecord("a", Path("/tmp/unused.tif"), START, "c"),
+              ImageRecord("b", Path("/tmp/unused.tif"), START + timedelta(days=b_day), "c"),
+              ImageRecord("c", Path("/tmp/unused.tif"), START + timedelta(days=1), "c")]
+    edges = [FieldEdge(_field("a", "c", 0, [10.0, 0.0], target_step=1)),
+             FieldEdge(_field("b", "c", b_day, [10.0, 0.0], target_step=1))]
+    batches = list(iter_global_trajectory_batches(
+        edges, images, _settings(),
+        TrajectoryConfig(new_point_exclusion_radius_m=500.0, merge_radius_m=None, seed_live_window_hours=window),
+    ))
+    return [sum(p.state == "created" for p in batch.points) for batch in batches]
+
+
+def test_without_live_window_a_scene_50_minutes_later_seeds_the_same_nodes_again():
+    assert _seeds(50 / 60, None)[:2] == [4, 4]
+
+
+def test_live_window_skips_seeds_near_trajectories_seen_on_an_earlier_image():
+    assert _seeds(50 / 60, 6.0)[:2] == [4, 0]
+
+
+def test_live_window_ignores_positions_older_than_the_window():
+    assert _seeds(7.0, 6.0)[:2] == [4, 4]
+
+
+def test_live_window_configuration():
+    with pytest.raises(ValueError, match="seed_live_window_hours"):
+        TrajectoryConfig(seed_live_window_hours=0.0)

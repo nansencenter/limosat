@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 from bisect import bisect_right
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
@@ -339,6 +340,10 @@ def compose_batches(
     young_hours = trajectory_config.merge_maximum_younger_age_hours
     created_step: dict[str, int] = {}
     young_steps: dict[str, list[int]] = {}
+    live_window = trajectory_config.seed_live_window_hours
+    # Latest positions of trajectories on earlier images within live_window, newest last:
+    # (time, identities, xy); an identity is kept only in the newest entry that has it.
+    recent: deque[tuple[datetime, np.ndarray, np.ndarray]] = deque()
     last_use: dict[int, int] = {}
     for source, target, _spec in indexed:
         last_use[source] = max(last_use.get(source, target), target)
@@ -460,6 +465,11 @@ def compose_batches(
                     np.asarray(seed_filter_factory(image)(candidates), dtype=bool)
                 ]
             occupancy = _active_positions(positions[step])
+            if live_window is not None and len(candidates):
+                occupancy = np.vstack([occupancy, _recent_positions(
+                    recent, image.time_utc, live_window, positions[step], candidates,
+                    trajectory_config.new_point_exclusion_radius_m,
+                )])
             for xy in _exclude_occupied(
                 candidates,
                 occupancy,
@@ -499,6 +509,8 @@ def compose_batches(
             ),
             merges=tuple(sorted(merges, key=lambda event: event.trajectory_id)),
         )
+        if live_window is not None:
+            _remember_positions(recent, image.time_utc, live_window, positions[step])
         for source_step, target_step in tuple(last_use.items()):
             if target_step == step:
                 positions[source_step].clear()
@@ -654,6 +666,39 @@ def _active_positions(positions: dict[str, np.ndarray]) -> np.ndarray:
         if positions
         else np.empty((0, 2), dtype=np.float64)
     )
+
+
+def _remember_positions(recent, time_utc, window_hours: float, positions: dict[str, np.ndarray]) -> None:
+    """Add an image's positions to ``recent``, drop them from older entries and forget expired entries."""
+    limit = window_hours * 3_600.0
+    while recent and (time_utc - recent[0][0]).total_seconds() > limit:
+        recent.popleft()
+    if not positions:
+        return
+    ids = np.array(sorted(positions))
+    for index, (when, old_ids, old_xy) in enumerate(recent):
+        stale = np.isin(old_ids, ids)
+        if stale.any():
+            recent[index] = (when, old_ids[~stale], old_xy[~stale])
+    recent.append((time_utc, ids, np.vstack([positions[identity] for identity in ids])))
+
+
+def _recent_positions(recent, time_utc, window_hours: float, current: dict[str, np.ndarray],
+                      candidates: np.ndarray, radius_m: float) -> np.ndarray:
+    """Latest positions, near the candidates, of trajectories last seen on an earlier image at most
+    ``window_hours`` before and not observed on this image."""
+    limit = window_hours * 3_600.0
+    low, high = candidates.min(axis=0) - radius_m, candidates.max(axis=0) + radius_m
+    here = np.array(sorted(current)) if current else np.empty(0, dtype=str)
+    kept = [np.empty((0, 2), dtype=np.float64)]
+    for when, ids, xy in recent:
+        if (time_utc - when).total_seconds() > limit or not len(ids):
+            continue
+        near = np.all((xy >= low) & (xy <= high), axis=1)
+        if len(here):
+            near &= ~np.isin(ids, here)
+        kept.append(xy[near])
+    return np.vstack(kept)
 
 
 def _exclude_occupied(candidates, occupancy, radius_m: float) -> np.ndarray:
