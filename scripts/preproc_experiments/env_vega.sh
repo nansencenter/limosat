@@ -4,7 +4,9 @@
 export EXP=/Home/seachu/eloftr-preproc-exp
 export PREPROC_ENV=/Home/seachu/miniforge3/envs/supergluesean
 export PREPROC_PY=$PREPROC_ENV/bin/python
-export PROJ_DATA=$PREPROC_ENV/share/proj PROJ_LIB=$PREPROC_ENV/share/proj GDAL_DATA=$PREPROC_ENV/share/gdal
+# The preprocessing env needs its own PROJ/GDAL data; set them per call only (the limosat env has its own).
+preproc() { PROJ_DATA=$PREPROC_ENV/share/proj PROJ_LIB=$PREPROC_ENV/share/proj GDAL_DATA=$PREPROC_ENV/share/gdal \
+  nice "$PREPROC_PY" "$@"; }
 export MOD44WPATH=/Data/sat/auxdata/mod44w
 export XDG_DATA_HOME=$EXP/xdg            # s1denoise cache
 export ARKTALAS_VAE_REPO=$EXP/vae         # production preprocess.py (b91ae1a5) + calibrated_local_ref_global_fixed weights

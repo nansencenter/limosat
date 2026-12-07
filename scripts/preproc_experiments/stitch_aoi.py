@@ -101,12 +101,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cases"); parser.add_argument("window"); parser.add_argument("arm")
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--aoi", action="append", help="only these AOI ids (repeatable)")
     parser.add_argument("--delete-frames", action="store_true", help="remove this arm's frame images afterwards")
     args = parser.parse_args()
     cases = json.loads(Path(args.cases).read_text())
     lists = json.loads((EXP / "lists" / f"frames_{args.window}.json").read_text())
     frame_dir = EXP / "frames" / args.window / args.arm
-    for aoi in (a for a in cases["aois"] if args.window in a["windows"]):
+    for aoi in (a for a in cases["aois"] if args.window in a["windows"] and (not args.aoi or a["id"] in args.aoi)):
         (cx, cy), half = aoi["centre_km"], aoi["size_km"] / 2
         bounds = (1000 * (cx - half), 1000 * (cy - half), 1000 * (cx + half), 1000 * (cy + half))
         passes = {}
