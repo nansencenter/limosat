@@ -81,6 +81,18 @@ def test_observation_under_an_hour_later_replaces_the_latest_one():
     assert sum(p.state == "observed" for p in points) == 8
 
 
+def test_replacement_needs_the_same_source():
+    """b is reached from a; c, 50 min after b, only from s (before a): c would fork the trajectory, so it is
+    not continued there."""
+    images = [ImageRecord(n, Path("/tmp/unused.tif"), START + timedelta(hours=h), "c")
+              for n, h in (("s", 0), ("a", 12), ("b", 36), ("c", 36 + 50 / 60))]
+    edges = [FieldEdge(_field("s", "a", 0, [10.0, 0.0], target_step=0.5)),
+             FieldEdge(_field("a", "b", 0.5, [10.0, 0.0], target_step=1.5)),
+             FieldEdge(_field("s", "c", 0, [30.0, 0.0], target_step=1.5 + 50 / 60 / 24))]
+    points, _ = _rows(images, edges, True)
+    assert not [p for p in points if p.image_id == "c"]
+
+
 def _config(tmp_path, trajectories):
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"run_id": "r", "catalogue": "c.json", "database": "d.sqlite",

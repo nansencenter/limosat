@@ -325,6 +325,8 @@ def compose_batches(
     latest_only = trajectory_config.continue_from_latest_only
     # The image of each trajectory's latest position (predicted occupancy, latest-only continuation).
     latest_step: dict[str, int] = {}
+    # The image each trajectory's latest observation was reached from (latest-only continuation).
+    latest_source: dict[str, int] = {}
     # Pairs leaving finished images, until their target: source step, target step, the
     # identities and positions they were sampled at, and (once read) the supported ones.
     outgoing_samples: dict[str, list] = {}
@@ -364,7 +366,8 @@ def compose_batches(
             if latest_only:
                 samples = [
                     (source_step, source_time,
-                     _latest_only(values, source_step, latest_step, ordered_images, image.time_utc), edge)
+                     _latest_only(values, source_step, latest_step, latest_source, ordered_images, image.time_utc),
+                     edge)
                     for source_step, source_time, values, edge in samples
                 ]
             chosen = _choose(samples)
@@ -379,6 +382,7 @@ def compose_batches(
                 xy = source_xy + continuation.displacement_m
                 positions[step][identity] = xy
                 latest_step[identity] = step
+                latest_source[identity] = continuation.source_step
                 points.append(
                     _point(
                         identity,
@@ -583,15 +587,16 @@ def _predicted_positions(outgoing_samples, step, ordered_images, latest_step, cu
 _SAME_VISIT_SECONDS = 3_600.0
 
 
-def _latest_only(values: PairSamples, source_step: int, latest_step: dict[str, int], ordered_images,
-                 now) -> PairSamples:
-    """The samples of trajectories whose latest position is on the pair's source image, or on an
-    image less than an hour before ``now`` (then the new observation will replace that one)."""
+def _latest_only(values: PairSamples, source_step: int, latest_step: dict[str, int],
+                 latest_source: dict[str, int], ordered_images, now) -> PairSamples:
+    """The samples of trajectories whose latest position is on the pair's source image, or whose
+    latest observation is less than an hour before ``now`` and was reached from the same source
+    image (then the new observation will replace that one)."""
     if not values.identities:
         return values
     keep = np.array([
         (latest := latest_step.get(identity)) == source_step
-        or (latest is not None and latest > source_step
+        or (latest is not None and latest_source.get(identity) == source_step
             and (now - ordered_images[latest].time_utc).total_seconds() < _SAME_VISIT_SECONDS)
         for identity in values.identities
     ])
