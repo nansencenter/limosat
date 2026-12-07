@@ -37,7 +37,8 @@ configuration; their checksums enter the matching fingerprint.
    with the same matching settings share them.
 3. **Composition** (`compose.py`, `trajectory.py`, `field.py`). Trajectories are
    chained through the primary pair fields in UTC order, with gap filling and
-   shear point estimates; duplicate trajectories can optionally be merged.
+   shear point estimates; new trajectories are seeded on a 4 km grid wherever no
+   trajectory is, or is predicted to be, within 3 km (predicted occupancy).
    The output is a set of Parquet tables (the internal composition format); `limosat.publish`
    turns them into the public NetCDF release.
 

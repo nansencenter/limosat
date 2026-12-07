@@ -76,7 +76,7 @@ class FieldConfig:
 
     Composition then re-estimates the nodes the rule could not (``field.refield``): the
     24 nearest matches with 10 agreeing within 500 m (the gated fallback,
-    docs/field_rule_decision.md). Only composition uses these, so they are not part of
+    docs/composition.md). Only composition uses these, so they are not part of
     the matching fingerprint.
 
     A point is moved by interpolating its node triangle, except where the triangle's

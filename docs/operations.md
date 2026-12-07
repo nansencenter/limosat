@@ -42,21 +42,12 @@ than `next_observation_backup_after_hours` away (production 30 h; longer pairs f
 more often, mostly in fast drift) also go to the following observation, as a
 backup. With `plan_surface_cells: true` (production) cells that the surface gate
 excludes at the source time (land at least `land_minimum_inland_km` inland, ASI
-open water) are dropped first. On January-April 2020 this gave the same survival
-and coverage as the earlier per-target plan with completion, fewer duplicate
-tracks and lower buoy errors (paper repository, `notes/reports/2026-11-20-next-observation.md`).
+open water) are dropped first.
 
 `limosat plan CONFIG` prints the plan's counts without loading the matcher; the plan
 is cached under `output_directory/plan-cache`, keyed by the catalogue, the routing
 settings and the planning code. An explicit `candidate_pair_ids` list is a
 diagnostic allowlist: every accepted listed pair becomes primary.
-
-Not adopted (parked November 2026): matching only the cells each pair is assigned
-(tile skipping). It halved GPU time but lost the fallback that later pairs give,
-and survival, duplicates and accuracy were worse. A future design: one source scene
-per GPU task; match its assigned cells to the next observation, find the failed or
-drifted-out cells, and match only those to the following observation in the same
-task.
 
 ## Matching
 
@@ -67,9 +58,7 @@ local vector consensus, and fold gates are applied in EPSG:3413 metres.
 
 ### Tile data and GPU execution
 
-Production does not read input tiles from NPZ files. The frozen tile NPZs used
-in performance experiments were temporary, immutable test fixtures. For a
-native run, Rasterio reads each source COG scene into the four-scene RAM cache
+Production does not read input tiles from NPZ files. For a native run, Rasterio reads each source COG scene into the four-scene RAM cache
 on first use. North-up 512x512 tiles are then resampled from those in-memory
 arrays and passed directly to the GPU:
 
@@ -112,8 +101,7 @@ The production CUDA defaults are `tile_batch_size: 4`,
 `prefix_cuda_graph: true`, and three warm-up batches. The one-time graph setup
 is amortized over a long-lived pair worker. Outer FP32 inference with
 matrix-multiply TF32 disabled, the reparameterized optimized checkpoint, SDPA,
-skip-softmax, and the existing scientific filters remain unchanged. Batch 4
-used 4.10 GB of reserved A100 memory in the frozen benchmark.
+skip-softmax, and the existing scientific filters remain unchanged.
 
 The phase-correlation domain is the direct overlap. Its coarse resolution is at
 least 1 km/pixel and the translation is clipped by the configured maximum ice
@@ -125,29 +113,11 @@ calls and both candidate-support counts are recorded. Insufficient coarse
 support falls back to zero initial shift.
 
 Coarse routing places a 320 m/pixel window (163.84 km) on each 35.84 km fine
-tile. The coarse pass is required. With it switched off (October 2026 test),
-field nodes fell 6.8-7.7% on 39 August 2026 pairs and 4.2% on 30 random March
-2020 pairs; 20-23 of the August pairs lost over 3%, some their whole field.
-Losses grow with elapsed time (August: 2% within 24 h, 13% at 24-48 h, 69%
-beyond 48 h), where one pair-wide translation cannot place every tile.
+tile. The coarse pass is required: one pair-wide translation cannot place every
+tile, especially for longer pairs.
 
 Fine tile cores do not overlap, so each location is matched in one tile per
-pair. Options tried and removed from the code (December 2026), with what they
-showed:
-
-- Shared coarse windows (one window per 3 x 3 fine tiles): 3.1x fewer coarse
-  tiles, 1.5x faster, 0.2% fewer nodes.
-- Layered tile layouts (a half-core offset grid, masked re-matching of partly
-  invalid targets, 160 m dedup, primary-first merge): +4.6% nodes on random
-  pairs and +24.5% on Chukchi/ESS stress pairs, at 1.65-1.9x matcher tiles and
-  1.6x pair time; buoy medians unchanged (44 versus 45 m).
-- Pair-cached sampling (`pair_cache`): 30-48% less sampling time, but moved 2%
-  of nodes.
-- Masked coarse windows, per-tile contrast stretch and a coarse confidence
-  threshold: no gain.
-
-Stitching the frames of a pass into one image (`scripts/stitched_pass_trial/`)
-is the current alternative for frame seams.
+pair.
 
 Inference tiles cover the source footprint intersected with the target
 footprint buffered by the elapsed-time physical displacement limit. A validity
@@ -228,6 +198,6 @@ checkout. Stage submissions are logged in `control/chain.log`.
 For a restart under a changed configuration choose a new `run_id` and
 database/output path; reusing a `run_id` with a different resolved configuration is
 rejected. With a shared pair store, the new run reuses every pair whose matching
-fingerprint is unchanged. Configuration files written before the November 2026
-clean-up still load when their removed settings describe the kept method
-(`config.py` `_REMOVED_SETTINGS`).
+fingerprint is unchanged. Configuration files written by earlier versions still load when their removed
+settings describe the kept method (`config.py` `_REMOVED_SETTINGS`); settings that
+select a removed method are refused.
