@@ -332,9 +332,16 @@ def compose_batches(
     outgoing_samples: dict[str, list] = {}
     # Finished images whose rows are not yielded yet: (step, points, extensions).
     held: deque[tuple[int, list, list]] = deque()
+    # The images each trajectory is observed on, within hold_seconds (latest-only continuation).
+    observed_steps: dict[str, list[int]] = {}
     last_use: dict[int, int] = {}
+    longest = 0.0
     for source, target, _spec in indexed:
         last_use[source] = max(last_use.get(source, target), target)
+        longest = max(longest, (ordered_images[target].time_utc - ordered_images[source].time_utc).total_seconds())
+    # Rows are held until no later observation can replace them: an hour, or with latest-only
+    # continuation the longest pair (a trajectory may go back to an earlier observation).
+    hold_seconds = max(_SAME_VISIT_SECONDS, longest) if latest_only else _SAME_VISIT_SECONDS
 
     # Target validity reads the target scene's rasters: build it ahead on threads.
     validity_pool = ThreadPoolExecutor(4) if target_validity_factory is not None else None
@@ -355,6 +362,15 @@ def compose_batches(
                  edges.get(spec.pair_id) if edges else None)
                 for source_step, _target_step, spec in incoming_by_target.get(step, ())
             ]
+            if latest_only:
+                dead_end = _DeadEnds(outgoing_by_source, outgoing_samples, latest_step, step)
+                samples = [
+                    (source_step, source_time,
+                     _latest_only(values, source_step, latest_step, latest_source, observed_steps, dead_end,
+                                  ordered_images, image.time_utc),
+                     edge)
+                    for source_step, source_time, values, edge in samples
+                ]
             ahead = validity_ahead.pop(step, None)
             if target_validity_factory is not None and any(values.identities for _s, _t, values, _e in samples):
                 target_validity = ahead.result() if ahead is not None else target_validity_factory(image)
@@ -363,26 +379,25 @@ def compose_batches(
                      _valid_targets(values, positions[source_step], target_validity), edge)
                     for source_step, source_time, values, edge in samples
                 ]
-            if latest_only:
-                samples = [
-                    (source_step, source_time,
-                     _latest_only(values, source_step, latest_step, latest_source, ordered_images, image.time_utc),
-                     edge)
-                    for source_step, source_time, values, edge in samples
-                ]
             chosen = _choose(samples)
             for identity in sorted(chosen):
                 continuation = chosen[identity]
                 earlier = latest_step.get(identity)
                 if latest_only and earlier is not None and earlier != continuation.source_step:
-                    # Its latest observation is on an image less than an hour before this one
-                    # (no pair between them is planned): the later observation replaces it.
-                    _withdraw(held, earlier, identity)
+                    # The trajectory continues from an earlier observation: its observations after
+                    # that one (a visit under an hour ago, or a dead end) are replaced.
+                    steps = observed_steps[identity]
+                    for later in [k for k in steps if k > continuation.source_step]:
+                        _withdraw(held, later, identity)
+                        positions[later].pop(identity, None)
+                    observed_steps[identity] = [k for k in steps if k <= continuation.source_step]
                 source_xy = positions[continuation.source_step][identity]
                 xy = source_xy + continuation.displacement_m
                 positions[step][identity] = xy
                 latest_step[identity] = step
                 latest_source[identity] = continuation.source_step
+                if latest_only:
+                    _observed(observed_steps, identity, step, ordered_images, hold_seconds)
                 points.append(
                     _point(
                         identity,
@@ -440,6 +455,8 @@ def compose_batches(
                 identities.add(identity)
                 positions[step][identity] = xy
                 latest_step[identity] = step
+                if latest_only:
+                    _observed(observed_steps, identity, step, ordered_images, hold_seconds)
                 points.append(
                     _point(identity, image, "created", "seed_grid", xy, None)
                 )
@@ -456,7 +473,7 @@ def compose_batches(
                                                   pending[spec.pair_id]]
         held.append((step, points, extensions))
         # Hold an image's rows until a later observation can no longer replace them.
-        while held and (image.time_utc - ordered_images[held[0][0]].time_utc).total_seconds() > _SAME_VISIT_SECONDS:
+        while held and (image.time_utc - ordered_images[held[0][0]].time_utc).total_seconds() > hold_seconds:
             yield _batch(*held.popleft()[1:])
 
         for _source_step, _target_step, spec in incoming_by_target.get(step, ()):
@@ -559,13 +576,7 @@ def _predicted_positions(outgoing_samples, step, ordered_images, latest_step, cu
         source_step, target_step, identities, queries, _future = entry
         if target_step <= step or source_step >= step or not len(identities):
             continue
-        if entry[4] is not None and not isinstance(entry[4], tuple):
-            values = entry[4].result()
-            index = np.searchsorted(np.asarray(identities), np.asarray(values.identities)) \
-                if values.identities else np.empty(0, dtype=int)
-            entry[4] = (np.asarray(values.identities), queries[index] if len(index) else np.empty((0, 2)),
-                        values.displacement_m)
-        ids, start, displacement = entry[4]
+        ids, start, displacement = _resolved(entry)
         if not len(ids):
             continue
         source_time = ordered_images[source_step].time_utc
@@ -587,19 +598,71 @@ def _predicted_positions(outgoing_samples, step, ordered_images, latest_step, cu
 _SAME_VISIT_SECONDS = 3_600.0
 
 
+def _resolved(entry):
+    """An outgoing-pair entry's supported samples: (identities, start positions, displacements)."""
+    if not isinstance(entry[4], tuple):
+        _source, _target, identities, queries, future = entry
+        values = future.result()
+        index = np.searchsorted(np.asarray(identities), np.asarray(values.identities)) \
+            if values.identities else np.empty(0, dtype=int)
+        entry[4] = (np.asarray(values.identities), queries[index] if len(index) else np.empty((0, 2)),
+                    values.displacement_m)
+    return entry[4]
+
+
+class _DeadEnds:
+    """Whether a trajectory's latest observation has no pair left to continue it: none of the pairs
+    from its image to an image after ``step`` supports it."""
+
+    def __init__(self, outgoing_by_source, outgoing_samples, latest_step, step):
+        self.outgoing_by_source, self.outgoing_samples = outgoing_by_source, outgoing_samples
+        self.latest_step, self.step, self.known = latest_step, step, {}
+
+    def __call__(self, identity: str) -> bool:
+        if identity not in self.known:
+            latest = self.latest_step[identity]
+            later = False
+            for _source, target, spec in self.outgoing_by_source.get(latest, ()):
+                entry = self.outgoing_samples.get(spec.pair_id)
+                if target <= self.step or entry is None:
+                    continue
+                ids = _resolved(entry)[0]
+                k = np.searchsorted(ids, identity)
+                if k < len(ids) and ids[k] == identity:
+                    later = True
+                    break
+            self.known[identity] = not later
+        return self.known[identity]
+
+
+def _observed(observed_steps, identity, step, ordered_images, hold_seconds) -> None:
+    """Record an observation; forget those older than rows are held."""
+    steps = observed_steps.setdefault(identity, [])
+    steps.append(step)
+    now = ordered_images[step].time_utc
+    while steps and (now - ordered_images[steps[0]].time_utc).total_seconds() > hold_seconds:
+        steps.pop(0)
+
+
 def _latest_only(values: PairSamples, source_step: int, latest_step: dict[str, int],
-                 latest_source: dict[str, int], ordered_images, now) -> PairSamples:
-    """The samples of trajectories whose latest position is on the pair's source image, or whose
-    latest observation is less than an hour before ``now`` and was reached from the same source
-    image (then the new observation will replace that one)."""
+                 latest_source: dict[str, int], observed_steps, dead_end, ordered_images, now) -> PairSamples:
+    """The samples that continue a trajectory from its latest observation or replace observations
+    after the pair's source: the latest observation is less than an hour before ``now`` and was
+    reached from the same source image, or it is a dead end (no pair continues it) and the source
+    is an earlier observation of the trajectory."""
     if not values.identities:
         return values
-    keep = np.array([
-        (latest := latest_step.get(identity)) == source_step
-        or (latest is not None and latest_source.get(identity) == source_step
-            and (now - ordered_images[latest].time_utc).total_seconds() < _SAME_VISIT_SECONDS)
-        for identity in values.identities
-    ])
+
+    def usable(identity):
+        latest = latest_step.get(identity)
+        if latest is None or latest == source_step:
+            return latest == source_step
+        if latest_source.get(identity) == source_step and \
+                (now - ordered_images[latest].time_utc).total_seconds() < _SAME_VISIT_SECONDS:
+            return True
+        return source_step < latest and source_step in observed_steps.get(identity, ()) and dead_end(identity)
+
+    keep = np.array([usable(identity) for identity in values.identities])
     if keep.all():
         return values
     return PairSamples(

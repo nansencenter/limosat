@@ -58,14 +58,23 @@ def _rows(images, edges, latest_only):
     return points, extensions
 
 
-def test_latest_only_continuation_does_not_continue_from_an_older_position():
-    """a -> b and a -> c, c a day after b; b -> c is not planned. Without the rule c continues the trajectories
-    from a (their position before b), so they fork; with it they have no row on c."""
-    edges = [FieldEdge(_field("a", "b", 0, [10.0, 0.0])),
-             FieldEdge(_field("a", "c", 0, [20.0, 0.0], target_step=2))]
-    images = _images(24, 48)
-    assert sum(p.image_id == "c" for p in _rows(images, edges, False)[0]) == 4
-    assert sum(p.image_id == "c" for p in _rows(images, edges, True)[0]) == 0
+def test_trajectory_continues_from_an_earlier_observation_only_past_a_dead_end():
+    """a -> b and a -> c, c a day after b; b -> c is not planned. If no pair leaves b, the trajectories
+    continue from a to c and their observation on b (a dead end) is dropped; if a pair from b to d (after c)
+    will continue them, they stay on b and have no row on c."""
+    images = [ImageRecord(n, Path("/tmp/unused.tif"), START + timedelta(hours=h), "c")
+              for n, h in (("a", 0), ("b", 24), ("c", 48), ("d", 72))]
+    a_b = FieldEdge(_field("a", "b", 0, [10.0, 0.0]))
+    a_c = FieldEdge(_field("a", "c", 0, [20.0, 0.0], target_step=2))
+    points, extensions = _rows(images, [a_b, a_c], True)
+    assert [p.image_id for p in points if p.state == "observed"] == ["c"] * 4
+    assert {(e.source_image_id, e.target_image_id) for e in extensions} == {("a", "c")}
+    b_d = FieldEdge(_field("b", "d", 1, [10.0, 0.0], points=_field("a", "b", 0, [0, 0]).source_xy_m + [10.0, 0.0],
+                           target_step=3))
+    points, _ = _rows(images, [a_b, a_c, b_d], True)
+    assert sorted({p.image_id for p in points if p.state == "observed"}) == ["b", "d"]
+    points, _ = _rows(images, [a_b, a_c], False)
+    assert sorted(p.image_id for p in points if p.state == "observed") == ["b"] * 4 + ["c"] * 4
 
 
 def test_observation_under_an_hour_later_replaces_the_latest_one():
@@ -79,18 +88,6 @@ def test_observation_under_an_hour_later_replaces_the_latest_one():
     assert {(e.source_image_id, e.target_image_id) for e in extensions} == {("a", "c")}
     points, _ = _rows(images, edges, False)
     assert sum(p.state == "observed" for p in points) == 8
-
-
-def test_replacement_needs_the_same_source():
-    """b is reached from a; c, 50 min after b, only from s (before a): c would fork the trajectory, so it is
-    not continued there."""
-    images = [ImageRecord(n, Path("/tmp/unused.tif"), START + timedelta(hours=h), "c")
-              for n, h in (("s", 0), ("a", 12), ("b", 36), ("c", 36 + 50 / 60))]
-    edges = [FieldEdge(_field("s", "a", 0, [10.0, 0.0], target_step=0.5)),
-             FieldEdge(_field("a", "b", 0.5, [10.0, 0.0], target_step=1.5)),
-             FieldEdge(_field("s", "c", 0, [30.0, 0.0], target_step=1.5 + 50 / 60 / 24))]
-    points, _ = _rows(images, edges, True)
-    assert not [p for p in points if p.image_id == "c"]
 
 
 def _config(tmp_path, trajectories):
