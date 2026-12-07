@@ -311,7 +311,8 @@ class TrajectoryConfig:
     seed_live_window_hours: float | None = 6.0
     # Also count trajectories last seen at most this many hours before whose image still has
     # pair fields to later images (they can still be continued), at their last position moved
-    # on with their last measured velocity (as last seen without one). None: off. Experimental:
+    # on with their last measured velocity (without one, the median velocity of nearby
+    # trajectories that have one; as last seen if there are none). None: off. Experimental:
     # aimed at reseeds on ice whose trajectory is waiting for a longer pair (slow ice, daily
     # revisits), which a short window misses.
     seed_pending_hours: float | None = None

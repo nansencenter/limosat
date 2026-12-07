@@ -705,25 +705,52 @@ def _recent_positions(recent, time_utc, window_hours: float | None, current: dic
     """Positions, near the candidates, of trajectories not observed on this image: the latest
     position of those last seen on an earlier image at most ``window_hours`` before and, at most
     ``pending_hours`` before, of those whose image still has pair fields to later images (they can
-    still be continued), moved on with their last measured velocity."""
+    still be continued), moved on with their last measured velocity or, without one (a seed not
+    yet continued), the median velocity of the nearest trajectories that have one."""
     low, high = candidates.min(axis=0) - radius_m, candidates.max(axis=0) + radius_m
     here = np.array(sorted(current)) if current else np.empty(0, dtype=str)
     kept = [np.empty((0, 2), dtype=np.float64)]
+    waiting = []
     for when, earlier, ids, xy, v in recent:
         if not len(ids):
             continue
         age = (time_utc - when).total_seconds()
         if window_hours is not None and age <= window_hours * 3_600.0:
-            where = xy
+            near = np.all((xy >= low) & (xy <= high), axis=1)
+            if len(here):
+                near &= ~np.isin(ids, here)
+            kept.append(xy[near])
         elif pending_hours is not None and age <= pending_hours * 3_600.0 and pending(earlier):
-            where = xy + v * age
-        else:
-            continue
+            reach = _PENDING_NEIGHBOUR_M + 2.0 * 3_600.0 * pending_hours
+            near = np.all((xy >= low - reach) & (xy <= high + reach), axis=1)
+            if len(here):
+                near &= ~np.isin(ids, here)
+            if near.any():
+                waiting.append((age, xy[near], v[near]))
+    if waiting:
+        xy = np.vstack([w[1] for w in waiting]); v = np.vstack([w[2] for w in waiting])
+        age = np.concatenate([np.full(len(w[1]), w[0]) for w in waiting])
+        known = np.any(v != 0.0, axis=1)
+        if known.any() and not known.all():
+            count = min(_PENDING_NEIGHBOURS, int(known.sum()))
+            distance, index = cKDTree(xy[known]).query(xy[~known], k=count)
+            distance, index = distance.reshape(-1, count), index.reshape(-1, count)
+            borrowed = np.full((len(index), 2), 0.0)
+            for row in range(len(index)):
+                use = distance[row] <= _PENDING_NEIGHBOUR_M
+                if use.any():
+                    borrowed[row] = np.median(v[known][index[row][use]], axis=0)
+            v = v.copy(); v[~known] = borrowed
+        where = xy + v * age[:, None]
         near = np.all((where >= low) & (where <= high), axis=1)
-        if len(here):
-            near &= ~np.isin(ids, here)
         kept.append(where[near])
     return np.vstack(kept)
+
+
+# A pending seed without a velocity of its own moves with the median velocity of up to this
+# many trajectories that have one, within this distance.
+_PENDING_NEIGHBOURS = 8
+_PENDING_NEIGHBOUR_M = 25_000.0
 
 
 def _exclude_occupied(candidates, occupancy, radius_m: float) -> np.ndarray:

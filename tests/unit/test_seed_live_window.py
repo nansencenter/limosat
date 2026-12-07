@@ -66,3 +66,16 @@ def test_pending_trajectories_block_reseeding_a_day_later():
     assert _pending_seeds(None)[:2] == [4, 4]
     assert _pending_seeds(48.0)[:2] == [4, 0]
     assert _pending_seeds(12.0)[:2] == [4, 4]
+
+
+def test_pending_seed_without_velocity_moves_with_its_neighbours():
+    from limosat.trajectory import _recent_positions
+    t0 = START
+    recent = [(t0, 0, np.array(["moving", "seed"]), np.array([[0.0, 0.0], [10_000.0, 0.0]]),
+               np.array([[0.1, 0.0], [0.0, 0.0]]))]
+    later = t0 + timedelta(hours=10)          # 3.6 km at 0.1 m/s
+    got = _recent_positions(recent, later, 6.0, {}, np.array([[13_600.0, 0.0], [3_600.0, 0.0]]), 3_000.0,
+                            pending_hours=48.0, pending=lambda earlier: True)
+    np.testing.assert_allclose(sorted(got[:, 0]), [3_600.0, 13_600.0])
+    assert _recent_positions(recent, later, 6.0, {}, np.array([[13_600.0, 0.0]]), 3_000.0,
+                             pending_hours=48.0, pending=lambda earlier: False).shape == (0, 2)
