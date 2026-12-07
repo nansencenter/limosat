@@ -44,3 +44,25 @@ def test_live_window_is_on_by_default():
 def test_live_window_configuration():
     with pytest.raises(ValueError, match="seed_live_window_hours"):
         TrajectoryConfig(seed_live_window_hours=0.0)
+
+
+def _pending_seeds(pending):
+    """a seeds; its only pair goes to c two days later. b, a day after a, offers the same nodes: the trajectories
+    from a are not on b but can still be continued to c."""
+    images = [ImageRecord("a", Path("/tmp/unused.tif"), START, "c"),
+              ImageRecord("b", Path("/tmp/unused.tif"), START + timedelta(days=1), "c"),
+              ImageRecord("c", Path("/tmp/unused.tif"), START + timedelta(days=2), "c")]
+    edges = [FieldEdge(_field("a", "c", 0, [10.0, 0.0], target_step=2)),
+             FieldEdge(_field("b", "c", 1, [10.0, 0.0], target_step=2))]
+    batches = list(iter_global_trajectory_batches(
+        edges, images, _settings(),
+        TrajectoryConfig(new_point_exclusion_radius_m=500.0, merge_radius_m=None, seed_live_window_hours=6.0,
+                         seed_pending_hours=pending),
+    ))
+    return [sum(p.state == "created" for p in batch.points) for batch in batches]
+
+
+def test_pending_trajectories_block_reseeding_a_day_later():
+    assert _pending_seeds(None)[:2] == [4, 4]
+    assert _pending_seeds(48.0)[:2] == [4, 0]
+    assert _pending_seeds(12.0)[:2] == [4, 4]
