@@ -123,11 +123,28 @@ merging does not remove them. They make the spacing uneven (tight pairs on a 4 k
 neighbouring trajectories are not independent samples. In 91% of pairs the older trajectory lasts at least as
 long as the younger one.
 
-**Fix to test.** Make the occupancy check also include the latest positions of trajectories observed on any
-image less than `candidate_minimum_elapsed_hours` (1 h) earlier, advected or not. Advection makes no practical
-difference at a 3 km radius (median drift in 50 minutes is about 250 m). For released files, dropping the
-younger trajectory of each pair is a workaround. Evidence and figures: `~/projects/eloftr-tree-guide/spacing/`
-(`dup.py`, `duplicate_seeds.png`, `spacing_*.png`).
+**Fix to test: check against every live trajectory.** Before seeding an image, also count the latest positions
+of trajectories last seen on an earlier image within a short window. A dry run on the January–April v0 file
+(first-order only, no cascade; `live_dryrun.py`, `live_followup.py`, `live_examples.py`) gives:
+
+| Blocking trajectory last seen | Share of skipped seeds | Seen together later | Later < 1.5 km apart | Later > 3 km apart |
+|---|---|---|---|---|
+| < 1 h before | 40% | 93% | 49% | 8% |
+| 1–6 h before | 5% | 95% | 35% | 17% |
+| 6–24 h before | 34% | 47% | 16% | 69% |
+| 24–48 h before | 21% | 42% | 16% | 74% |
+
+Up to about 6 h the blocking position is still where the ice is: the skipped seed would have run within the 3 km
+exclusion radius of a trajectory that continues (median 1.5–2 km apart), which is the redundancy the rule is meant
+to prevent. Beyond 6 h the last position is stale (ice drifts several km a day) and about half of those
+trajectories are never seen again, so skipping there would leave real gaps. Use a window of about 6 h without
+advection; a longer window needs the last position advected with a drift estimate. With a 48 h window 28% of seeds
+would be skipped (12 h: 13%); the 6 h window skips about 45% of those 48 h cases, roughly 12% of seeds, and all
+the same-node duplicates above. Effect on spacing, survival, coverage and buoy errors still to be tested on a
+reprocessed week. Close spacing from convergence after seeding is real signal for deformation and is not affected.
+
+For released files, dropping the shorter-lived trajectory of each same-node pair is the workaround (applied to
+`limosat_eloftr_v0_chain`). Evidence and figures: `~/projects/eloftr-tree-guide/spacing/`.
 
 ## Initial QC policy
 
