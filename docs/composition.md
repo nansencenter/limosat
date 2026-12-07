@@ -140,8 +140,34 @@ to prevent. Beyond 6 h the last position is stale (ice drifts several km a day) 
 trajectories are never seen again, so skipping there would leave real gaps. Use a window of about 6 h without
 advection; a longer window needs the last position advected with a drift estimate. With a 48 h window 28% of seeds
 would be skipped (12 h: 13%); the 6 h window skips about 45% of those 48 h cases, roughly 12% of seeds, and all
-the same-node duplicates above. Effect on spacing, survival, coverage and buoy errors still to be tested on a
-reprocessed week. Close spacing from convergence after seeding is real signal for deformation and is not affected.
+the same-node duplicates above. Close spacing from convergence after seeding is real signal for deformation and is
+not affected.
+
+**Implemented and tested (7 Dec 2026): `trajectories.seed_live_window_hours`** (default None = off). The seed
+exclusion also counts the latest positions of trajectories last seen on an earlier image at most that many hours
+before (not advected). The March 2020 frames week (1–8 Mar, pair products of `mar2020-1w-frames`) was recomposed
+with merge 250 m / 48 h and windows off, 1 h, 6 h and 24 h (Olivia runs `mar2020-1w-frames-m48[-live1|-live6|-live24]`,
+code `add8912` on the stitched-pass branch; scorecard `seedlive-mar`):
+
+| | control | 1 h | 6 h | 24 h |
+|---|---|---|---|---|
+| trajectories | 787,232 | 691,160 | 684,312 | 668,065 |
+| positions | 5,431,969 | 5,079,756 | 5,037,118 | 4,981,388 |
+| same-node seeds < 1 h apart | 83,745 (10.6%) | 0 | 0 | 0 |
+| merges (250 m, young) | 61,835 | 8,520 | 6,074 | 2,378 |
+| positions with another trajectory < 1 km | 9.6% | 2.2% | 1.3% | 0.7% |
+| positions with nearest trajectory > 6 km | 0.037% | 0.043% | 0.043% | 0.050% |
+| single-position trajectories | 8.8% | 2.2% | 1.9% | 1.2% |
+| coverage, all ice / MIZ | 0.651 / 0.225 | 0.651 / 0.224 | 0.651 / 0.224 | 0.651 / 0.223 |
+| buoy link error median / p90 (m) | 35 / 138 | 36 / 138 | 36 / 138 | 36 / 137 |
+
+In the overlap areas (Nansen Basin, Fram Strait) the control has a doubled mesh with pairs ~1 km apart; with the
+window it is a single 4 km mesh. Coverage and buoy errors are unchanged, so the dropped positions were redundant.
+Most merges in the control were these duplicates. The stale-blocker cost predicted by the dry run barely shows
+(skipped nodes are seeded on a later image), but it starts at 24 h (MIZ and coastal coverage, gaps > 6 km).
+Recommendation: `seed_live_window_hours: 6` for the next reprocessing. Caveat: one winter week from a fresh start;
+check a summer week and a longer period. Figures: `~/projects/eloftr-tree-guide/seed_live/`
+(`seedlive_maps.png`, `seedlive_summary.png`, scripts and metrics).
 
 For released files, dropping the shorter-lived trajectory of each same-node pair is the workaround (applied to
 `limosat_eloftr_v0_chain`). Evidence and figures: `~/projects/eloftr-tree-guide/spacing/`.
