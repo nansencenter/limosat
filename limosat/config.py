@@ -304,10 +304,11 @@ class TrajectoryConfig:
     merge_maximum_younger_age_hours: float | None = 48.0
     # Seed exclusion also counts trajectories last seen on an earlier image at most this many
     # hours before (their latest position, not advected); None: only trajectories observed on
-    # the image itself. Without it, two overlapping scenes ~50 min apart (no pair under 1 h is
-    # planned) both seed the same nodes: 3.2 % of Jan-Apr 2020 seeds. Positions older than
-    # about 6 h are stale (ice drifts several km a day), so keep the window short.
-    seed_live_window_hours: float | None = None
+    # the image itself, which let two overlapping scenes ~50 min apart (no pair under 1 h is
+    # planned) both seed the same nodes (3.2 % of Jan-Apr 2020 seeds, 10.6 % in 1-8 Mar 2020).
+    # 6 h removed them and most other pairs < 1 km apart without changing coverage or buoy
+    # errors (March 2020 week); positions older than that are stale (ice drifts km a day).
+    seed_live_window_hours: float | None = 6.0
 
     def __post_init__(self) -> None:
         if self.merge_maximum_younger_age_hours is not None and not self.merge_maximum_younger_age_hours > 0:

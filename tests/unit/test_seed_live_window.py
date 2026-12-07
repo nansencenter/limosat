@@ -37,6 +37,10 @@ def test_live_window_ignores_positions_older_than_the_window():
     assert _seeds(7.0, 6.0)[:2] == [4, 4]
 
 
+def test_live_window_is_on_by_default():
+    assert TrajectoryConfig().seed_live_window_hours == 6.0
+
+
 def test_live_window_configuration():
     with pytest.raises(ValueError, match="seed_live_window_hours"):
         TrajectoryConfig(seed_live_window_hours=0.0)

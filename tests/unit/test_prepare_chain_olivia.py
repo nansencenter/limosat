@@ -88,6 +88,7 @@ def test_prepared_configuration_is_the_chosen_method(tmp_path):
     assert config.trajectories.new_point_exclusion_radius_m == 3_000.0
     assert config.trajectories.merge_radius_m == 250.0
     assert config.trajectories.merge_maximum_younger_age_hours == 48.0
+    assert config.trajectories.seed_live_window_hours == 6.0
     (tmp_path / "no-merge").mkdir()
     unmerged = load_config(production_config_file(tmp_path / "no-merge", "--merge-radius-m", "0"))
     assert unmerged.trajectories.merge_radius_m is None

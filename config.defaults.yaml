@@ -92,3 +92,4 @@ trajectories:
   new_point_exclusion_radius_m: 2000.0  # production: 3000.0
   merge_radius_m: null  # production (prepare_chain_olivia.py): 250.0
   merge_maximum_younger_age_hours: null  # production: 48.0 (young duplicates only)
+  seed_live_window_hours: 6.0  # also block seeds near trajectories seen < 6 h before (null: off)
