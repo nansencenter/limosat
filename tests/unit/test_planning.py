@@ -15,6 +15,12 @@ from limosat.planning import (
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)
 
 
+
+def _routing(**values):
+    """Next-observation planning without the backup rules, unless a test sets them."""
+    return RoutingConfig(**{"next_observation_backup_after_hours": None,
+                            "next_observation_edge_drift_m_per_day": None, **values})
+
 def _image(name, day, component, footprint=None):
     return ImageRecord(
         name,
@@ -31,9 +37,9 @@ def test_candidate_plan_crosses_components_and_is_deterministic():
         _image("a", 0, "former-a"),
         _image("b", 1, "former-b"),
     ]
-    first = plan_candidate_pairs(ImageCatalogue(records), RoutingConfig())
+    first = plan_candidate_pairs(ImageCatalogue(records), _routing())
     second = plan_candidate_pairs(
-        ImageCatalogue(tuple(reversed(records))), RoutingConfig()
+        ImageCatalogue(tuple(reversed(records))), _routing()
     )
 
     summary = [
@@ -60,7 +66,7 @@ def test_equal_time_sources_remain_competing_primary_pairs():
         ]
     )
 
-    planned = plan_candidate_pairs(catalogue, RoutingConfig())
+    planned = plan_candidate_pairs(catalogue, _routing())
 
     assert {
         item.pair.pair_id
@@ -82,7 +88,7 @@ def test_missing_footprints_do_not_restore_component_boundaries():
         ]
     )
 
-    planned = plan_candidate_pairs(catalogue, RoutingConfig())
+    planned = plan_candidate_pairs(catalogue, _routing())
 
     assert [item.pair.pair_id for item in planned] == ["a__b"]
     assert planned[0].overlap_fraction is None
@@ -95,11 +101,11 @@ def test_candidate_plan_requires_fractional_and_absolute_overlap():
     )
 
     excluded = build_candidate_plan(
-        ImageCatalogue([source, small_overlap]), RoutingConfig()
+        ImageCatalogue([source, small_overlap]), _routing()
     )
     accepted = build_candidate_plan(
         ImageCatalogue([source, small_overlap]),
-        RoutingConfig(candidate_minimum_overlap_area_m2=500_000_000.0),
+        _routing(candidate_minimum_overlap_area_m2=500_000_000.0),
     )
 
     assert excluded.pairs == ()
@@ -127,7 +133,7 @@ def test_same_platform_absolute_orbit_is_excluded_and_counted():
     )
 
     plan = build_candidate_plan(
-        ImageCatalogue([same_a, same_b, other_platform]), RoutingConfig()
+        ImageCatalogue([same_a, same_b, other_platform]), _routing()
     )
 
     assert "same-a__same-b" not in {item.pair.pair_id for item in plan.pairs}
@@ -139,7 +145,7 @@ def test_required_orbit_metadata_fails_before_gpu_planning():
     with pytest.raises(ValueError, match="platform and absolute orbit"):
         plan_candidate_pairs(
             ImageCatalogue([_image("a", 0, "a"), _image("b", 1, "b")]),
-            RoutingConfig(require_orbit_metadata=True),
+            _routing(require_orbit_metadata=True),
         )
 
 
@@ -149,7 +155,7 @@ def test_diagnostic_pair_allowlist_runs_every_retained_pair_as_primary():
     )
 
     planned = plan_candidate_pairs(
-        catalogue, RoutingConfig(candidate_pair_ids=("a__c",))
+        catalogue, _routing(candidate_pair_ids=("a__c",))
     )
 
     assert [(item.pair.pair_id, item.selection) for item in planned] == [
@@ -161,7 +167,7 @@ def test_overlap_probe_is_bounded_and_deterministic():
     catalogue = ImageCatalogue(
         [_image(name, day, name) for day, name in enumerate(("a", "b", "c", "d"))]
     )
-    planned = plan_candidate_pairs(catalogue, RoutingConfig())
+    planned = plan_candidate_pairs(catalogue, _routing())
 
     first = select_overlap_probe(planned, ((0.9, 1.0),), maximum_per_bin=2)
     second = select_overlap_probe(
@@ -185,7 +191,7 @@ def test_next_observation_sends_each_cell_to_its_next_image():
     b = _image("b", 0.25, "b", box(0, 0, 50_000, 40_000))
     c = _image("c", 0.5, "c", box(50_000, 0, 100_000, 40_000))
     d = _image("d", 0.75, "d", box(0, 0, 100_000, 40_000))
-    plan = build_candidate_plan(ImageCatalogue([a, b, c, d]), RoutingConfig())
+    plan = build_candidate_plan(ImageCatalogue([a, b, c, d]), _routing())
     kept = _primary(plan)
     assert {"a__b", "a__c", "b__d", "c__d"} <= kept
     assert "a__d" not in kept
@@ -198,10 +204,10 @@ def test_next_observation_backup_for_long_pairs_and_minimum_cells():
     c = _image("c", 3.0, "c", box(0, 0, 100_000, 40_000))
     sliver = _image("s", 1.0, "s", box(0, 0, 8_000, 40_000))
     catalogue = ImageCatalogue([a, b, c, sliver])
-    plain = build_candidate_plan(catalogue, RoutingConfig())
+    plain = build_candidate_plan(catalogue, _routing())
     assert "a__s" not in _primary(plain)            # fewer than 25 cells
     assert "a__b" in _primary(plain) and "a__c" not in _primary(plain)
-    backed = build_candidate_plan(catalogue, RoutingConfig(next_observation_backup_after_hours=30.0))
+    backed = build_candidate_plan(catalogue, _routing(next_observation_backup_after_hours=30.0))
     assert {"a__b", "a__c"} <= _primary(backed)      # A -> B is 48 h, so C backs it up
     assert backed.exclusion_counts["next_observation_backup_pairs"] >= 1
 
@@ -210,20 +216,20 @@ def test_next_observation_cell_filter_drops_land():
     a = _image("a", 0.0, "a", box(0, 0, 100_000, 40_000))
     b = _image("b", 0.25, "b", box(0, 0, 100_000, 40_000))
     land = lambda image, xy: xy[:, 0] < 30_000  # noqa: E731
-    plan = build_candidate_plan(ImageCatalogue([a, b]), RoutingConfig(), cell_filter=land)
+    plan = build_candidate_plan(ImageCatalogue([a, b]), _routing(), cell_filter=land)
     assert plan.exclusion_counts["next_observation_assigned_cells"] < 8 * 11
 
 
 def test_surface_cell_planning_requires_a_surface_source():
     from limosat.config import RunConfig
     with pytest.raises(ValueError, match="plan_surface_cells"):
-        RunConfig("run", "catalogue", "database", "output", routing=RoutingConfig(plan_surface_cells=True))
+        RunConfig("run", "catalogue", "database", "output", routing=_routing(plan_surface_cells=True))
 
 
 def test_parallel_planning_matches_serial():
     images = [_image(f"i{k}", k * 0.3, f"c{k}", box(k * 10_000.0, 0, 100_000 + k * 10_000.0, 60_000)) for k in range(8)]
-    serial = build_candidate_plan(ImageCatalogue(images), RoutingConfig(next_observation_backup_after_hours=10.0))
-    parallel = build_candidate_plan(ImageCatalogue(images), RoutingConfig(next_observation_backup_after_hours=10.0), workers=3)
+    serial = build_candidate_plan(ImageCatalogue(images), _routing(next_observation_backup_after_hours=10.0))
+    parallel = build_candidate_plan(ImageCatalogue(images), _routing(next_observation_backup_after_hours=10.0), workers=3)
     assert [(p.pair.pair_id, p.selection, p.ordinal) for p in serial.pairs] == [(p.pair.pair_id, p.selection, p.ordinal) for p in parallel.pairs]
     assert serial.exclusion_counts == parallel.exclusion_counts
 
@@ -234,8 +240,8 @@ def test_edge_cells_get_a_backup_when_they_may_drift_out():
     a = _image("a", 0.0, "a", box(0, 0, 100_000, 40_000))
     b = _image("b", 0.25, "b", box(0, 0, 52_000, 40_000))
     c = _image("c", 0.5, "c", box(0, 0, 100_000, 40_000))
-    plain = build_candidate_plan(ImageCatalogue([a, b, c]), RoutingConfig())
-    edged = build_candidate_plan(ImageCatalogue([a, b, c]), RoutingConfig(next_observation_edge_drift_m_per_day=40_000.0))
+    plain = build_candidate_plan(ImageCatalogue([a, b, c]), _routing())
+    edged = build_candidate_plan(ImageCatalogue([a, b, c]), _routing(next_observation_edge_drift_m_per_day=40_000.0))
     assert plain.exclusion_counts["next_observation_assigned_cells"] < edged.exclusion_counts["next_observation_assigned_cells"]
     with pytest.raises(ValueError, match="edge_drift"):
-        RoutingConfig(next_observation_edge_drift_m_per_day=0.0)
+        _routing(next_observation_edge_drift_m_per_day=0.0)

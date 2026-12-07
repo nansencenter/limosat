@@ -12,7 +12,6 @@ from limosat import (
     ImageRecord,
     MatcherConfig,
     MotionMatches,
-    OpenWaterConfig,
     RoutingConfig,
     RunConfig,
     TrajectoryConfig,
@@ -90,8 +89,7 @@ def _config(tmp_path):
             agreement_distance_m=50.0,
             maximum_triangle_edge_m=400.0,
         ),
-        routing=RoutingConfig(
-            coarse_matching=False, initial="same_center", residual_edge_recovery=False
+        routing=RoutingConfig(residual_edge_recovery=False
         ),
     )
 
@@ -165,9 +163,7 @@ def test_low_overlap_phase_failure_falls_back_without_losing_pair(tmp_path):
     config = RunConfig(
         **{
             **config.__dict__,
-            "routing": RoutingConfig(
-                coarse_matching=False,
-                initial="phase_correlation", residual_edge_recovery=False
+            "routing": RoutingConfig( residual_edge_recovery=False
             ),
         }
     )
@@ -184,8 +180,6 @@ def test_low_response_phase_is_compared_with_same_center(tmp_path, monkeypatch):
         **{
             **config.__dict__,
             "routing": RoutingConfig(
-                coarse_matching=False,
-                initial="phase_correlation",
                 phase_correlation_minimum_response=0.05,
                 residual_edge_recovery=False,
             ),
@@ -219,9 +213,7 @@ def test_nonfinite_phase_correlation_falls_back_to_same_center(
     config = RunConfig(
         **{
             **config.__dict__,
-            "routing": RoutingConfig(
-                coarse_matching=False,
-                initial="phase_correlation", residual_edge_recovery=False
+            "routing": RoutingConfig( residual_edge_recovery=False
             ),
         }
     )
@@ -307,15 +299,13 @@ def test_small_synthetic_sequence_flows_from_tiles_to_trajectories(tmp_path):
     processor = PairProcessor(_config(tmp_path), StationaryMatcher())
     first_pair, second_pair = ImagePair(images[0], images[1]), ImagePair(images[1], images[2])
     first = processor.process(first_pair)
-    second = processor.process(
-        second_pair, first.field, first_pair.elapsed_seconds
-    )
+    second = processor.process(second_pair)
 
     trajectories = build_trajectories(
         [FieldEdge(first.field), FieldEdge(second.field)],
         images,
         _config(tmp_path).field,
-        TrajectoryConfig(),
+        TrajectoryConfig(merge_radius_m=None),
     )
 
     assert {point.state for point in trajectories if point.image_id == "image-2"} == {

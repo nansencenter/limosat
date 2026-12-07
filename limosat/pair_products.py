@@ -121,7 +121,7 @@ class PairProductStore:
     def save(self, pair: ImagePair, result: PairResult) -> PairProduct:
         """Atomically publish a pair product without replacing an existing one."""
         self._validate_identity(pair, result)
-        arrays = _arrays(result, include_matches=self.config.retain_pair_matches)
+        arrays = _arrays(result)
         content_sha256 = _content_sha256(arrays)
         existing = self.load(pair)
         if existing is not None:
@@ -174,7 +174,7 @@ class PairProductStore:
             "field_sha256": result.field.checksum,
             "content_sha256": content_sha256,
             "match_count": len(result.matches),
-            "matches_included": bool(self.config.retain_pair_matches),
+            "matches_included": True,
             "fold_rejected_count": len(result.fold_rejected_indices),
             "runtime_seconds": result.runtime_seconds,
             "matcher_calls": int(result.matcher_calls),
@@ -286,15 +286,11 @@ class PairProductStore:
         if match_count < 0:
             raise ValueError(f"pair match count is negative: {pair.pair_id}")
         matches_included = metadata.get("matches_included")
-        if not isinstance(matches_included, bool) or (
-            self.config.retain_pair_matches and not matches_included
-        ):
-            # A product with retained matches also serves runs that do not keep them.
-            raise ValueError(f"pair match retention changed: {pair.pair_id}")
+        if matches_included is not True:
+            # Composition re-estimates fields from the matches.
+            raise ValueError(f"pair product has no matches: {pair.pair_id}")
         if matches_included and len(result.matches) != match_count:
             raise ValueError(f"pair match count changed: {pair.pair_id}")
-        if not matches_included and len(result.matches):
-            raise ValueError(f"unexpected retained matches: {pair.pair_id}")
         if len(result.fold_rejected_indices) != metadata.get("fold_rejected_count"):
             raise ValueError(f"fold-rejected count changed: {pair.pair_id}")
         return PairProduct(
@@ -305,15 +301,6 @@ class PairProductStore:
             content_sha256,
             producer_implementation_sha256,
         )
-
-    def field_nodes(self, pair: ImagePair) -> np.ndarray:
-        """The pair field's nodes with a displacement (source coordinates), read without
-        the matches; the full product is verified when it is sampled."""
-        data_path, _marker_path = self._paths(pair.pair_id)
-        with np.load(data_path, allow_pickle=False) as values:
-            xy = np.asarray(values["source_xy_m"], dtype=np.float64)
-            available = np.asarray(values["available"], dtype=bool)
-        return xy[available]
 
     def count(self) -> int:
         """Completed products in the store (a shared store also holds other runs' pairs)."""
@@ -342,9 +329,9 @@ class PairProductStore:
             raise ValueError("pair product field identity differs from its image pair")
 
 
-def _arrays(result: PairResult, include_matches: bool) -> dict[str, np.ndarray]:
+def _arrays(result: PairResult) -> dict[str, np.ndarray]:
     field = result.field
-    matches = result.matches if include_matches else MotionMatches.empty()
+    matches = result.matches
     return {
         "grid_row": np.asarray(field.grid_row, dtype="<i4"),
         "grid_column": np.asarray(field.grid_column, dtype="<i4"),

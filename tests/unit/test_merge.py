@@ -23,7 +23,8 @@ def _converging_edges():
 def _run(radius):
     return list(iter_global_trajectory_batches(
         _converging_edges(), _images(), _settings(),
-        TrajectoryConfig(new_point_exclusion_radius_m=500.0, merge_radius_m=radius),
+        TrajectoryConfig(new_point_exclusion_radius_m=500.0, merge_radius_m=radius,
+                         merge_maximum_younger_age_hours=None),
     ))
 
 
@@ -47,7 +48,7 @@ def test_merging_ends_one_of_two_tracks_on_the_same_ice():
 
 def test_merge_radius_configuration():
     base = RunConfig("run", "catalogue", "database", "output")
-    assert base.trajectories.merge_radius_m is None
+    assert base.trajectories.merge_radius_m == 250.0
     merged = replace(base, trajectories=TrajectoryConfig(merge_radius_m=500.0))
     assert merged.sha256 != base.sha256
     with pytest.raises(ValueError, match="merge_radius_m"):
@@ -90,4 +91,4 @@ def test_merge_duplicates_respects_the_eligibility_check():
     events = _merge_duplicates(dict(current), points, observations, 300.0, image, eligible_loser=lambda l, w: l == "young")
     assert [(e.trajectory_id, e.merged_into) for e in events] == [("young", "old")]
     with pytest.raises(ValueError, match="merge_maximum_younger_age_hours"):
-        TrajectoryConfig(merge_maximum_younger_age_hours=48.0)
+        TrajectoryConfig(merge_maximum_younger_age_hours=0.0)

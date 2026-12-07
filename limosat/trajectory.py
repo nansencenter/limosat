@@ -17,7 +17,7 @@ from scipy.spatial import cKDTree
 
 from .catalog import ImageRecord
 from .config import FieldConfig, TrajectoryConfig
-from .field import sample_field_with_fallback
+from .field import sample_points
 from .models import FieldEdge
 
 
@@ -162,11 +162,7 @@ def sample_edge(
     empty = PairSamples(edge.field.pair_id, (), np.empty((0, 2)), np.empty(0), np.empty(0), np.empty(0))
     if not len(identities):
         return empty
-    sampled = sample_field_with_fallback(
-        edge.field, edge.fallback_field, queries,
-        field_config.maximum_triangle_edge_m,
-        field_config=field_config, gap_matches=edge.gap_matches,
-    )
+    sampled = sample_points(edge.field, queries, field_config, edge.matches)
     indices = np.flatnonzero(sampled.available)
     if target_validity is not None and len(indices):
         target_xy = queries[indices] + sampled.displacement_m[indices]

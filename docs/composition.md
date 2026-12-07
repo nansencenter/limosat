@@ -62,41 +62,89 @@ The tile-level OSI SAF open-water gate is unchanged. On a Fram Strait week
 (1-7 March 2020) this removed all 1,264 land or open-water positions (0.3 %)
 while ice cell-days fell by 0.04 %.
 
-## Gap filling and shear point estimates
+## Node fallback at composition (refield)
 
-Both act during composition only and are not in the matching fingerprint; both
-need retained matches (`retain_pair_matches: true`).
+Pair products always keep their matches. At composition every pair's stored field is
+re-estimated where the plain node rule (12 nearest within 6 km, 8 agreeing within 1 km)
+failed: those nodes get the 24 nearest matches with 10 agreeing within 500 m
+(`fallback_*`); folds are then rejected as at matching. Nodes the plain rule estimated
+keep their stored values. The fallback settings act at composition only, so they are
+not in the matching fingerprint and one pair store serves any fallback rule without
+rematching. The choice and the evidence are in `docs/field_rule_decision.md`.
 
-Gap filling (`field.gap_fill_*`) applies where a point has no usable triangle:
-first a rigid triangle of accepted nodes up to `gap_fill_rigid_edge_m` apart whose
-displacements differ by at most `gap_fill_rigid_spread_m`, then the point's own raw
-matches under the node rule with the `gap_fill_point_*` settings (point-local
-consensus). Production: 12.8 km / 300 m and 12 matches within 3 km, 8 agreeing
-within 500 m. On the January 2020 test week lost tracks fell 5.9 %; over MOSAiC
-January-April 2020 13 %; at MOSAiC buoys the added samples had median errors of
-56-61 m against 47-51 m for ordinary samples.
+## Point samples: shear estimates and gap filling
 
-Shear point estimates (`field.shear_point_estimates`, production on): a point is
-normally moved by linear interpolation between three 4 km nodes, which blends the
-two sides of a lead or shear line running between them. Where those nodes disagree
-by more than the point's own point-local estimate disagrees with its matches, that
-estimate is used instead; points without a sample get their own estimate before any
-rigid-triangle bridge. On the January-April 2020 stored pairs the p90 displacement
-error at MOSAiC and IABP buoys fell from 152 to 124 m.
+Also composition-only and outside the matching fingerprint. A point is normally moved
+by linear interpolation between three 4 km nodes, which blends the two sides of a lead
+or shear line running between them. Where those nodes disagree by more than the point's
+own point-local estimate (12 matches within 3 km, 8 agreeing within 500 m, `point_*`)
+disagrees with its matches, that estimate is used instead. On the January-April 2020
+stored pairs the p90 displacement error at MOSAiC and IABP buoys fell from 152 to 124 m.
 
-The missing-node fallback (`field.missing_node_fallback`) is off: at MOSAiC and
-Beaufort buoys the points it adds were 2-3x less accurate than measured nodes.
+A point with no usable triangle first gets its own point-local estimate, then a rigid
+triangle of accepted nodes up to `rigid_bridge_edge_m` (12.8 km) apart whose
+displacements differ by at most `rigid_bridge_spread_m` (300 m). On the January 2020
+test week lost tracks fell 5.9 %; over MOSAiC January-April 2020 13 %; at MOSAiC buoys
+the added samples had median errors of 56-61 m against 47-51 m for ordinary samples.
 
-## Merging duplicate trajectories (optional, off)
+A missing-node fallback (interpolating from more distant nodes) was tried and removed:
+at MOSAiC and Beaufort buoys its points were 2-3x less accurate than measured nodes.
 
-With `trajectories.merge_radius_m` set, when positions of two or more trajectories
+## Merging duplicate trajectories
+
+With `trajectories.merge_radius_m` (default 250 m; null turns merging off), when positions of two or more trajectories
 in one image lie within that distance (chained), only the one with the longest
 history continues (then more selected matches, lower residual, identity); the others
 end there and are recorded in `trajectory-merges-v1.parquet`. With
-`merge_maximum_younger_age_hours` only young duplicates are merged: a trajectory is
-ended only if it is at most that old and was never positioned in the same image as
-its survivor. `scripts/prepare_chain_olivia.py --merge-radius-m 250
---merge-maximum-younger-age-hours 48` turns this on.
+`merge_maximum_younger_age_hours` (default 48 h) only young duplicates are merged: a
+trajectory is ended only if it is at most that old and was never positioned in the same
+image as its survivor.
+
+## Known issue: duplicate seeding from scenes under 1 h apart
+
+Found 7 December 2026 in the January–April 2020 composition (`jan-apr2020-nextobs-merge48`, release
+`limosat_eloftr_v0` and its chain-only copy). Not fixed yet.
+
+**What happens.** A seed is skipped when an existing trajectory lies within `new_point_exclusion_radius_m`
+(3 km), but the occupancy check (`_active_positions(positions[step])` in `trajectory.py`) only sees trajectories
+already observed on the current image. Pairs shorter than 1 hour are never planned, so when two overlapping
+scenes are about 50 minutes apart (typically Sentinel-1A and 1B passes), the trajectories seeded on the
+first scene never reach the second. The second scene then seeds the same 4 km grid nodes again.
+
+**How much.** 158,554 trajectories (3.2% of grid seeds) start at a node that was seeded less than 1 hour
+earlier (median 49 minutes). They hold 3.06 million observations (2.5% of the chain-only file). They
+concentrate where 1A and 1B swaths overlap: up to 20% of seeds in parts of the Nansen Basin, the Barents and
+Kara seas and along swath-overlap stripes in the western Arctic, and near zero elsewhere.
+
+**Effect.** The two trajectories are different but very close parcels, so they do not add independent
+coverage: median separation about 1 km a day after seeding and 0.5 km after 30 days. 65% of pairs stay within
+1 km and 93% are observed together on a later scene. Most stay further apart than the 250 m merge radius, so
+merging does not remove them. They make the spacing uneven (tight pairs on a 4 km design) and mean that
+neighbouring trajectories are not independent samples. In 91% of pairs the older trajectory lasts at least as
+long as the younger one.
+
+**Fix to test: check against every live trajectory.** Before seeding an image, also count the latest positions
+of trajectories last seen on an earlier image within a short window. A dry run on the January–April v0 file
+(first-order only, no cascade; `live_dryrun.py`, `live_followup.py`, `live_examples.py`) gives:
+
+| Blocking trajectory last seen | Share of skipped seeds | Seen together later | Later < 1.5 km apart | Later > 3 km apart |
+|---|---|---|---|---|
+| < 1 h before | 40% | 93% | 49% | 8% |
+| 1–6 h before | 5% | 95% | 35% | 17% |
+| 6–24 h before | 34% | 47% | 16% | 69% |
+| 24–48 h before | 21% | 42% | 16% | 74% |
+
+Up to about 6 h the blocking position is still where the ice is: the skipped seed would have run within the 3 km
+exclusion radius of a trajectory that continues (median 1.5–2 km apart), which is the redundancy the rule is meant
+to prevent. Beyond 6 h the last position is stale (ice drifts several km a day) and about half of those
+trajectories are never seen again, so skipping there would leave real gaps. Use a window of about 6 h without
+advection; a longer window needs the last position advected with a drift estimate. With a 48 h window 28% of seeds
+would be skipped (12 h: 13%); the 6 h window skips about 45% of those 48 h cases, roughly 12% of seeds, and all
+the same-node duplicates above. Effect on spacing, survival, coverage and buoy errors still to be tested on a
+reprocessed week. Close spacing from convergence after seeding is real signal for deformation and is not affected.
+
+For released files, dropping the shorter-lived trajectory of each same-node pair is the workaround (applied to
+`limosat_eloftr_v0_chain`). Evidence and figures: `~/projects/eloftr-tree-guide/spacing/`.
 
 ## Initial QC policy
 

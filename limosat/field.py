@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 import shapely
@@ -46,10 +46,7 @@ def estimate_field(
     config: FieldConfig,
 ) -> DisplacementField:
     rows, columns, query = regular_grid(domain, config.grid_spacing_m)
-    if config.strong_match_score is None:
-        estimates = estimate_queries(matches, query, config)
-    else:
-        estimates = _strong_first_estimates(matches, query, config)
+    estimates = estimate_queries(matches, query, config)
     return DisplacementField(
         pair_id=pair.pair_id,
         source_image_id=pair.source.image_id,
@@ -66,40 +63,26 @@ def estimate_field(
 def refield(
     baseline: DisplacementField, matches: MotionMatches, config: FieldConfig
 ) -> DisplacementField:
-    """The stored field's grid re-estimated from its matches with the current node rule
-    (composition-time counterpart of ``estimate_field``, folds rejected as at matching)."""
-    query = baseline.source_xy_m
-    if config.strong_match_score is None:
-        estimates = estimate_queries(matches, query, config)
-    else:
-        estimates = _strong_first_estimates(matches, query, config)
-    field = DisplacementField(**{**baseline.__dict__, **estimates})
-    return reject_folds(field, config.maximum_triangle_edge_m)[0]
-
-
-def _strong_first_estimates(
-    matches: MotionMatches, query: np.ndarray, config: FieldConfig
-) -> dict[str, np.ndarray]:
-    """Node consensus from the strong matches, then from every match where that fails."""
-    strong = np.flatnonzero(matches.score >= config.strong_match_score)
-    first = estimate_queries(_match_subset(matches, strong), query, config)
-    failed = np.flatnonzero(~first["available"])
-    if len(failed):
-        fallback = replace(
-            config, strong_match_score=None,
-            neighbour_count=config.fallback_neighbour_count or config.neighbour_count,
-            minimum_agreeing_matches=config.fallback_minimum_agreeing_matches or config.minimum_agreeing_matches,
-            agreement_distance_m=config.fallback_agreement_distance_m or config.agreement_distance_m,
-        )
-        second = estimate_queries(matches, query[failed], fallback)
-        for name, values in first.items():
-            values[failed] = second[name]
-    return first
-
-
-def _match_subset(matches: MotionMatches, keep: np.ndarray) -> MotionMatches:
-    return MotionMatches(matches.source_xy_m[keep], matches.target_xy_m[keep], matches.score[keep],
-                         matches.source_tile[keep], matches.target_tile[keep])
+    """The stored field with the nodes it lacks (failed, or rejected as folds) estimated
+    again from its matches: first with the node rule, then with the fallback rule
+    (``FieldConfig.fallback``) where that fails; folds are then rejected as at matching.
+    Nodes the stored field has are kept, so this needs only the failed nodes."""
+    values = {name: getattr(baseline, name).copy() for name in (
+        "displacement_m", "available", "selected_matches", "candidate_matches",
+        "support_radius_m", "maximum_residual_m")}
+    redo = np.flatnonzero(~baseline.available)
+    if len(redo) and len(matches):
+        query = baseline.source_xy_m[redo]
+        update = estimate_queries(matches, query, config)
+        failed = np.flatnonzero(~update["available"])
+        if len(failed):
+            second = estimate_queries(matches, query[failed], config.fallback)
+            for name, column in update.items():
+                column[failed] = second[name]
+        for name in values:
+            values[name][redo] = update[name]
+    return reject_folds(DisplacementField(**{**baseline.__dict__, **values}),
+                        config.maximum_triangle_edge_m)[0]
 
 
 def estimate_queries(
@@ -137,116 +120,9 @@ def estimate_queries(
     return _estimates(displacement, available, selected, candidates, radius, residual)
 
 
-def missing_node_fallback_field(
-    baseline: DisplacementField, matches: MotionMatches, config: FieldConfig
-) -> DisplacementField:
-    """Add measured support only where the completed baseline field is missing."""
-    unresolved = np.flatnonzero(~baseline.available)
-    if not len(unresolved) or not len(matches):
-        return baseline
-    values = {
-        name: getattr(baseline, name).copy()
-        for name in (
-            "displacement_m", "available", "selected_matches", "candidate_matches",
-            "support_radius_m", "maximum_residual_m",
-        )
-    }
-    for neighbours, minimum, radius, agreement in (
-        (8, 6, 3_000.0, 750.0),
-        (16, 10, 8_000.0, 1_250.0),
-    ):
-        if not len(unresolved):
-            break
-        tier = replace(
-            config,
-            neighbour_count=neighbours,
-            minimum_agreeing_matches=minimum,
-            maximum_neighbour_distance_m=radius,
-            agreement_distance_m=agreement,
-        )
-        result = estimate_queries(matches, baseline.source_xy_m[unresolved], tier)
-        for name in values:
-            values[name][unresolved] = result[name]
-        unresolved = unresolved[~result["available"]]
-    if not np.any(values["available"] & ~baseline.available):
-        return baseline
-    trial = DisplacementField(**{**baseline.__dict__, **values})
-    available = trial.available.copy()
-    while True:
-        flipped = flipped_indices(trial.with_available(available),
-                                  config.maximum_triangle_edge_m)
-        if not len(flipped):
-            break
-        candidates = flipped[~baseline.available[flipped]]
-        if not len(candidates):
-            return baseline
-        available[candidates] = False
-    return trial.with_available(available) if np.any(
-        available & ~baseline.available
-    ) else baseline
-
-
-def field_edge_with_fallback(
-    baseline: DisplacementField,
-    matches: MotionMatches,
-    config: FieldConfig,
-) -> FieldEdge:
-    """Attach supplemental support without replacing the baseline field."""
-    fallback = (
-        missing_node_fallback_field(baseline, matches, config)
-        if config.missing_node_fallback else baseline
-    )
-    return FieldEdge(
-        baseline,
-        fallback_field=fallback if fallback is not baseline else None,
-        gap_matches=(
-            gap_matches(baseline, matches, config)
-            if config.gap_fill_point_neighbour_count is not None else None
-        ),
-    )
-
-
-def gap_matches(
-    field: DisplacementField, matches: MotionMatches, config: FieldConfig
-) -> MotionMatches:
-    """The raw matches point-local estimates can use, so composition need not hold
-    every match of every pair. With shear point estimates every sample may need its
-    own estimate, so all matches are kept (without their tile indices).
-
-    A point lacks a usable triangle only if a corner of its field grid cell is a
-    failed node or lies outside the field (a regular grid cell of accepted nodes
-    triangulates into usable triangles), so it is within one cell diagonal of a
-    failed or boundary node. Matches farther than that plus the neighbour radius
-    from every such node can never be selected.
-    """
-    if not len(matches):
-        return matches
-    if config.shear_point_estimates:
-        return _without_tiles(matches.source_xy_m, matches.target_xy_m, matches.score)
-    rows = field.grid_row - field.grid_row.min() + 1
-    columns = field.grid_column - field.grid_column.min() + 1
-    present = np.zeros((rows.max() + 2, columns.max() + 2), dtype=bool)
-    present[rows, columns] = True
-    boundary = np.zeros(len(rows), dtype=bool)
-    for dr in (-1, 0, 1):
-        for dc in (-1, 0, 1):
-            if dr or dc:
-                boundary |= ~present[rows + dr, columns + dc]
-    anchors = field.source_xy_m[~field.available | boundary]
-    if not len(anchors):
-        return MotionMatches.empty()
-    reach = (
-        config.gap_fill_point_neighbour_distance_m
-        + math.sqrt(2.0) * config.grid_spacing_m
-        + 1.0
-    )
-    near = cKDTree(anchors).query(
-        matches.source_xy_m, distance_upper_bound=reach, workers=1
-    )[0] < np.inf
-    return MotionMatches(
-        matches.source_xy_m[near], matches.target_xy_m[near], matches.score[near],
-        matches.source_tile[near], matches.target_tile[near],
-    )
+def field_edge(field: DisplacementField, matches: MotionMatches) -> FieldEdge:
+    """A pair's field with its raw matches for point-local estimates."""
+    return FieldEdge(field, _without_tiles(matches.source_xy_m, matches.target_xy_m, matches.score))
 
 
 def _without_tiles(source: np.ndarray, target: np.ndarray, score: np.ndarray) -> MotionMatches:
@@ -368,47 +244,24 @@ def flipped_indices(field: DisplacementField, maximum_triangle_edge_m: float) ->
     return indices[np.unique(triangles[local][flipped].ravel())]
 
 
-def sample_field_with_fallback(
-    baseline: DisplacementField,
-    fallback: DisplacementField | None,
+def sample_points(
+    field: DisplacementField,
     query_xy_m: np.ndarray,
-    maximum_triangle_edge_m: float,
-    *,
-    field_config: FieldConfig | None = None,
-    gap_matches: MotionMatches | None = None,
+    config: FieldConfig,
+    matches: MotionMatches | None,
 ) -> FieldSamples:
-    """Preserve all supported baseline samples; use fallback only for gaps.
-
-    With gap filling configured (``field_config``), points still without a sample
-    are filled by ``fill_gaps``; with shear point estimates, samples whose nodes
-    disagree are then refined by ``refine_shear_samples``.
-    """
-    original = sample_field(baseline, query_xy_m, maximum_triangle_edge_m)
-    if fallback is not None and not original.available.all():
-        missing = np.flatnonzero(~original.available)
-        recovered = sample_field(fallback, np.asarray(query_xy_m)[missing],
-                                 maximum_triangle_edge_m)
-        original = _merge_samples(original, missing, recovered)
-    if field_config is not None and field_config.shear_point_estimates:
-        # One rule for every point: interpolate where the nodes agree; use the point's
-        # own matches where they disagree or the field has a hole; bridge what is left
-        # with a rigid triangle (the only estimate not resting on nearby matches).
-        original = refine_shear_samples(baseline, original, query_xy_m, field_config, gap_matches)
-        if field_config.gap_fill_rigid_edge_m is not None:
-            original = _fill_rigid(baseline, original, query_xy_m, field_config)
-    elif field_config is not None and field_config.gap_filling:
-        original = fill_gaps(baseline, original, query_xy_m, field_config, gap_matches)
-    return original
-
-
-def _fill_rigid(field, samples, query_xy_m, config):
+    """Move points with the field: interpolate where the nodes agree; use the point's own
+    matches where they disagree or the field has a hole (``refine_shear_samples``); bridge
+    what is left with a rigid triangle, the only estimate not resting on nearby matches."""
+    samples = sample_field(field, query_xy_m, config.maximum_triangle_edge_m)
+    samples = refine_shear_samples(field, samples, query_xy_m, config, matches)
     query = np.asarray(query_xy_m, dtype=np.float64)
     missing = np.flatnonzero(~samples.available)
     if not len(missing):
         return samples
     rigid = sample_field(
         field, query[missing], config.maximum_triangle_edge_m,
-        rigid=(config.gap_fill_rigid_edge_m, config.gap_fill_rigid_spread_m),
+        rigid=(config.rigid_bridge_edge_m, config.rigid_bridge_spread_m),
     )
     return _merge_samples(samples, missing, rigid)
 
@@ -444,7 +297,7 @@ def refine_shear_samples(
 
     Linear interpolation between three nodes up to ``maximum_triangle_edge_m`` apart
     blends the two sides of a lead or shear line between them. The point-local
-    estimate (``estimate_points`` with the ``gap_fill_point_*`` settings) uses the
+    estimate (``estimate_points`` with the ``point_*`` settings) uses the
     matches on the point's own side; its maximum residual measures how well those
     matches agree. Where the node triangle's displacement spread exceeds that
     residual, the nodes disagree more than the measurement noise allows and the
@@ -463,10 +316,10 @@ def refine_shear_samples(
         return samples
     estimate = estimate_points(
         matches, query[rows],
-        config.gap_fill_point_neighbour_count,
-        config.gap_fill_point_minimum_agreeing_matches,
-        config.gap_fill_point_neighbour_distance_m,
-        config.gap_fill_point_agreement_distance_m,
+        config.point_neighbour_count,
+        config.point_minimum_agreeing_matches,
+        config.point_neighbour_distance_m,
+        config.point_agreement_distance_m,
     )
     use = estimate["available"] & (spread > estimate["maximum_residual_m"])
     return _merge_samples(samples, rows, FieldSamples(
@@ -474,54 +327,6 @@ def refine_shear_samples(
         estimate["selected_matches"].astype(np.float64),
         estimate["support_radius_m"], estimate["maximum_residual_m"],
     ))
-
-
-def fill_gaps(
-    field: DisplacementField,
-    samples: FieldSamples,
-    query_xy_m: np.ndarray,
-    config: FieldConfig,
-    gap_matches: MotionMatches | None,
-) -> FieldSamples:
-    """Fill points without a usable triangle, in order: rigid large triangles, then
-    the point's own raw matches (point-local consensus).
-
-    A rigid triangle joins accepted nodes up to ``gap_fill_rigid_edge_m`` apart whose
-    displacements differ by at most ``gap_fill_rigid_spread_m``: the ice inside moves
-    as one block, so a hole between them is bridged. Its residual is at least that
-    spread. Point-local consensus applies the node rule at the point itself with the
-    ``gap_fill_point_*`` settings, so at a shear zone it uses the matches on the
-    point's own side. Existing samples are never changed.
-    """
-    query = np.asarray(query_xy_m, dtype=np.float64)
-    missing = np.flatnonzero(~samples.available)
-    if len(missing) and config.gap_fill_rigid_edge_m is not None:
-        rigid = sample_field(
-            field, query[missing], config.maximum_triangle_edge_m,
-            rigid=(config.gap_fill_rigid_edge_m, config.gap_fill_rigid_spread_m),
-        )
-        samples = _merge_samples(samples, missing, rigid)
-        missing = np.flatnonzero(~samples.available)
-    if (
-        len(missing)
-        and config.gap_fill_point_neighbour_count is not None
-        and gap_matches is not None
-        and len(gap_matches)
-    ):
-        estimate = estimate_points(
-            gap_matches,
-            query[missing],
-            config.gap_fill_point_neighbour_count,
-            config.gap_fill_point_minimum_agreeing_matches,
-            config.gap_fill_point_neighbour_distance_m,
-            config.gap_fill_point_agreement_distance_m,
-        )
-        samples = _merge_samples(samples, missing, FieldSamples(
-            estimate["displacement_m"], estimate["available"],
-            estimate["selected_matches"].astype(np.float64),
-            estimate["support_radius_m"], estimate["maximum_residual_m"],
-        ))
-    return samples
 
 
 def _merge_samples(

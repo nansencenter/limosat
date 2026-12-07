@@ -32,11 +32,7 @@ MATCHING_SETTINGS = {
     "matcher": (
         "model_name", "pixel_size_m", "tile_size_px", "tile_margin_px",
         "endpoint_support_radius_px", "transform_grid_spacing_px",
-        "tile_grid_origin_m", "maximum_speed_m_per_day", "tile_grid_offsets",
-        "masked_rematch_target_valid_fraction", "layout_dedup_m",
-        "layout_field_merge", "tile_sampling",
-        "layout_gap_minimum_agreeing_matches", "layout_gap_agreement_distance_m",
-        "scene_mask_invalid_from",
+        "tile_grid_origin_m", "maximum_speed_m_per_day", "scene_mask_invalid_from",
     ),
     "field": (
         "grid_spacing_m", "neighbour_count", "minimum_agreeing_matches",
@@ -44,26 +40,27 @@ MATCHING_SETTINGS = {
         "maximum_triangle_edge_m",
     ),
     "routing": (
-        "mode", "initial", "phase_correlation_failure",
         "phase_correlation_minimum_response", "residual_edge_recovery",
-        "coarse_matching", "coarse_pixel_size_m", "coarse_minimum_matches",
-        "coarse_support_radius_m", "coarse_window_stride",
+        "coarse_pixel_size_m", "coarse_minimum_matches", "coarse_support_radius_m",
     ),
     "open_water": ("enabled", "threshold_percent", "maximum_age_days", "samples_per_axis"),
     "surface": ("land_minimum_inland_km",),
 }
 
-# Matching settings added after products were stored: part of the fingerprint only when
-# they differ from these values, so products made before them keep their identity.
-OPTIONAL_MATCHING_SETTINGS = {
-    "matcher": {"coarse_confidence_threshold": None, "tile_contrast": "scene"},
-    "field": {"strong_match_score": None, "fallback_neighbour_count": None,
-              "fallback_minimum_agreeing_matches": None, "fallback_agreement_distance_m": None},
+# Settings of removed matching options, at the only value the code now implements. They
+# are part of the identity of every stored product, so they keep these values.
+FORMER_MATCHING_SETTINGS = {
+    "matcher": {
+        "tile_grid_offsets": [[0.0, 0.0]], "masked_rematch_target_valid_fraction": 0.0,
+        "layout_dedup_m": 160.0, "layout_field_merge": "primary_first", "tile_sampling": "per_tile",
+        "layout_gap_minimum_agreeing_matches": None, "layout_gap_agreement_distance_m": None,
+    },
+    "routing": {
+        "mode": "sequential_local", "initial": "phase_correlation",
+        "phase_correlation_failure": "same_center", "coarse_matching": True,
+        "coarse_window_stride": 1, "targeted_selection_buffer_m": 6_400.0,
+    },
 }
-
-# A former setting of targeted (continuation) matching. Primary products never depended
-# on it, but it is part of the identity of every stored product, so it keeps its value.
-FORMER_MATCHING_SETTINGS = {"targeted_selection_buffer_m": 6_400.0}
 
 # Settings that do not change a pair product: paths (their contents are fingerprinted
 # separately), performance knobs, pair selection and composition.
@@ -71,17 +68,17 @@ EXCLUDED_SETTINGS = {
     "run": (
         "run_id", "catalogue", "database", "output_directory",
         "pair_product_directory", "pair_store_directory", "scene_checksums",
-        "pair_workers", "retain_pair_matches", "trajectories",
+        "pair_workers", "trajectories",
     ),
     "matcher": (
         "repository", "checkpoint", "device", "tile_batch_size",
         "prefix_cuda_graph", "cuda_graph_warmup_batches",
     ),
     "field": (
-        "missing_node_fallback", "refield", "gap_fill_rigid_edge_m", "gap_fill_rigid_spread_m",
-        "gap_fill_point_neighbour_count", "gap_fill_point_minimum_agreeing_matches",
-        "gap_fill_point_neighbour_distance_m", "gap_fill_point_agreement_distance_m",
-        "shear_point_estimates",
+        "fallback_neighbour_count", "fallback_minimum_agreeing_matches",
+        "fallback_agreement_distance_m", "point_neighbour_count",
+        "point_minimum_agreeing_matches", "point_neighbour_distance_m",
+        "point_agreement_distance_m", "rigid_bridge_edge_m", "rigid_bridge_spread_m",
     ),
     "routing": (
         "planning_grid_spacing_m", "candidate_minimum_elapsed_hours",
@@ -101,15 +98,11 @@ EXCLUDED_SETTINGS = {
 def matching_settings(config) -> dict:
     """The configuration values a pair product depends on."""
     values = asdict(config)
-    values["field"] = asdict(config.field.matching_view())
     settings = {"analysis_epsg": values["analysis_epsg"]}
     for section, names in MATCHING_SETTINGS.items():
         settings[section] = {name: values[section][name] for name in names}
-    settings["routing"].update(FORMER_MATCHING_SETTINGS)
-    for section, defaults in OPTIONAL_MATCHING_SETTINGS.items():
-        for name, default in defaults.items():
-            if values[section][name] != default:
-                settings[section][name] = values[section][name]
+    for section, former in FORMER_MATCHING_SETTINGS.items():
+        settings[section].update(former)
     if not config.surface.land_raster:
         # Without a land raster the inland distance threshold has no effect.
         settings["surface"] = {}

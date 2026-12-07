@@ -126,9 +126,7 @@ def test_pair_processor_batches_residual_recovery_tiles(tmp_path, monkeypatch):
     config = RunConfig(
         **{
             **base.__dict__,
-            "routing": RoutingConfig(
-                coarse_matching=False,
-                initial="same_center", residual_edge_recovery=True
+            "routing": RoutingConfig(residual_edge_recovery=True
             ),
         }
     )
@@ -136,6 +134,7 @@ def test_pair_processor_batches_residual_recovery_tiles(tmp_path, monkeypatch):
         "limosat.pairs.residual_edge_correction",
         lambda *_args, **_kwargs: np.array([100.0, 0.0]),
     )
+    _without_coarse_pass(monkeypatch)
     matcher = BatchStationaryMatcher()
 
     result = PairProcessor(config, matcher).process(_pair(tmp_path))
@@ -173,20 +172,17 @@ def test_pair_processor_prefetches_exactly_one_ordered_batch(tmp_path, monkeypat
         return (image, image.copy(), valid, valid.copy()), None
 
     monkeypatch.setattr(processor, "_sample_pair", sample_pair)
+    _without_coarse_pass(monkeypatch)
     regions = tuple(
         TileRegion(index, 0, index, (float(index * 100), 0.0), box(0, 0, 1, 1))
         for index in range(12)
     )
-    centers = np.asarray([item.center_xy_m for item in regions])
     main_thread = threading.get_ident()
 
     result = processor._process_hypothesis(  # noqa: SLF001
         pair,
         box(-1_000, -1_000, 2_000, 1_000),
         regions,
-        centers,
-        None,
-        None,
         None,
         None,
         None,
@@ -198,3 +194,13 @@ def test_pair_processor_prefetches_exactly_one_ordered_batch(tmp_path, monkeypat
     assert all(thread_id != main_thread for thread_id in sampling_thread_ids)
     assert sampled_centers == [item.center_xy_m for item in regions]
     assert result.matcher_tiles == 12
+
+
+def _without_coarse_pass(monkeypatch):
+    """Keep the prior shifts (the coarse pass is tested in test_coarse_routing.py)."""
+    from limosat.pairs import _CoarseRoutingResult
+
+    def keep(self, pair, regions, shifts, source_sic, target_sic):
+        return _CoarseRoutingResult(shifts, 0.0, 0.0, 0, 0, {})
+
+    monkeypatch.setattr(PairProcessor, "_refine_tile_shifts", keep)

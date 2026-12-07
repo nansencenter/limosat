@@ -6,7 +6,6 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
-import pytest
 import rasterio
 from rasterio.transform import from_origin
 
@@ -210,8 +209,7 @@ def test_compose_uses_pair_products_without_creating_sqlite(tmp_path):
         output_directory=str(tmp_path / "native-output"),
         pair_product_directory=str(tmp_path / "pair-products"),
         field=_field_config(),
-        routing=RoutingConfig(coarse_matching=False, initial="same_center"),
-        retain_pair_matches=True,
+        routing=RoutingConfig(),
     )
     images = [
         ImageRecord("a", source, START),

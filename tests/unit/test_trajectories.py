@@ -87,7 +87,7 @@ def test_new_trajectory_is_created_when_outgoing_coverage_enters():
         [FieldEdge(first), FieldEdge(second)],
         _images(),
         _settings(),
-        TrajectoryConfig(new_point_exclusion_radius_m=500.0),
+        TrajectoryConfig(new_point_exclusion_radius_m=500.0, merge_radius_m=None),
     )
 
     created_at_b = [point for point in points if point.image_id == "b" and point.state == "created"]
@@ -101,12 +101,13 @@ def test_supported_boundary_seed_gets_a_primary_measurement():
     points = build_trajectories([edge], _images(("a", "b")),
                                 FieldConfig(grid_spacing_m=4_000.0,
                                             maximum_triangle_edge_m=6_400.0),
-                                TrajectoryConfig())
+                                TrajectoryConfig(merge_radius_m=None))
     observed = [p for p in points if p.state == "observed"]
-    assert len(observed) == 3
     assert any(p.x_m == 100. and p.y_m == 4000. for p in observed)
-    # The fourth seed has no supporting triangle: a gap, which is not stored.
-    assert sum(p.image_id == "b" for p in points) == 3
+    # The fourth seed has no usable triangle; the nodes move as one block, so the rigid
+    # bridge carries it.
+    assert len(observed) == 4
+    assert sum(p.image_id == "b" for p in points) == 4
 
 
 
@@ -125,7 +126,7 @@ def test_competing_continuations_prefer_the_most_recent_source():
         )
         assert chosen["parcel-d"].edge is newer
         np.testing.assert_array_equal(chosen["parcel-d"].displacement_m, [200., 0.])
-        assert "parcel-c" not in chosen
+        assert chosen["parcel-c"].edge is newer  # bridged rigidly
 
 
 
@@ -148,7 +149,7 @@ def test_global_continuation_crosses_former_component_boundaries():
         [FieldEdge(first), FieldEdge(second)],
         images,
         _settings(),
-        TrajectoryConfig(),
+        TrajectoryConfig(merge_radius_m=None),
     )
 
     created = {
@@ -174,7 +175,7 @@ def test_global_seed_suppression_prevents_duplicate_parcels():
         [FieldEdge(first), FieldEdge(second)],
         _images(),
         _settings(),
-        TrajectoryConfig(new_point_exclusion_radius_m=500.0),
+        TrajectoryConfig(new_point_exclusion_radius_m=500.0, merge_radius_m=None),
     )
 
     assert len([point for point in points if point.state == "created"]) == 4
@@ -206,10 +207,10 @@ def test_equal_time_competing_fields_use_quality_then_pair_id_deterministically(
     edges = [FieldEdge(low), FieldEdge(to_b), FieldEdge(high), FieldEdge(to_a)]
 
     first = build_trajectories(
-        edges, images, _settings(), TrajectoryConfig()
+        edges, images, _settings(), TrajectoryConfig(merge_radius_m=None)
     )
     second = build_trajectories(
-        tuple(reversed(edges)), images, _settings(), TrajectoryConfig()
+        tuple(reversed(edges)), images, _settings(), TrajectoryConfig(merge_radius_m=None)
     )
     first_t = [
         point for point in first if point.image_id == "t"

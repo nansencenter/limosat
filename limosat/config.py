@@ -6,7 +6,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field as dataclass_field, fields, replace
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, TypeVar
 
 
 @dataclass(frozen=True)
@@ -27,47 +27,13 @@ class MatcherConfig:
     tile_batch_size: int = 4
     prefix_cuda_graph: bool = True
     cuda_graph_warmup_batches: int = 3
-    # Extra tile grids, as (x, y) offsets in fractions of the tile core. The first
-    # entry is the primary grid; ((0, 0), (0.5, 0.5)) adds the diagonal half-offset grid.
-    tile_grid_offsets: tuple[tuple[float, float], ...] = ((0.0, 0.0),)
-    # Re-match a fine tile with its source blanked where the aligned target is
-    # invalid when the target window is less valid than this fraction (0 disables).
-    masked_rematch_target_valid_fraction: float = 0.0
-    # Overlapping layouts keep one match per source bin of this size.
-    layout_dedup_m: float = 160.0
-    # "primary_first" keeps primary-grid field nodes and adds the others only in
-    # its gaps; "union" estimates one field from all matches.
-    layout_field_merge: str = "primary_first"
-    # "pair_cache" resamples each scene once per lattice block and crops tiles.
-    tile_sampling: str = "per_tile"
-    # Stricter agreement for field nodes that only the layered layout measures
-    # (primary_first gap nodes). None keeps the field settings. Buoy evaluation
-    # (October 2026, MOSAiC) favoured 10 agreeing matches within 500 m.
-    layout_gap_minimum_agreeing_matches: int | None = None
-    layout_gap_agreement_distance_m: float | None = None
     # Scene band 2 values at or above this are invalid pixels. The preprocessed
     # scenes mark land and everything within ~5 km of it as 2 (and, near the date
     # line, long strips of sea ice); 3 ignores that land mask, leaving land to
     # surface.land_raster, which must then be set.
     scene_mask_invalid_from: int = 2
-    # EfficientLoFTR coarse match threshold on the optimized model's logits (None: the
-    # model's 25). Lower keeps weaker matches, for low-contrast (wet, melt-season) ice;
-    # the field consensus still rejects outliers.
-    coarse_confidence_threshold: float | None = None
-    # Grey levels the matcher sees: "scene" passes the scene's own 8-bit stretch;
-    # "tile_percentile" stretches each tile's valid pixels between its 1st and 99th
-    # percentiles (invalid pixels stay 0), restoring local contrast where wet ice
-    # compresses the backscatter range.
-    tile_contrast: str = "scene"
 
     def __post_init__(self) -> None:
-        if self.tile_contrast not in ("scene", "tile_percentile"):
-            raise ValueError("tile_contrast must be 'scene' or 'tile_percentile'")
-        if self.coarse_confidence_threshold is not None and not (
-            isinstance(self.coarse_confidence_threshold, (int, float))
-            and float("-inf") < self.coarse_confidence_threshold < float("inf")
-        ):
-            raise ValueError("coarse_confidence_threshold must be a finite number")
         if self.scene_mask_invalid_from not in (2, 3):
             raise ValueError("scene_mask_invalid_from must be 2 or 3")
         _require_positive(
@@ -87,45 +53,6 @@ class MatcherConfig:
             or self.endpoint_support_radius_px * 2 >= self.tile_size_px
         ):
             raise ValueError("endpoint_support_radius_px leaves no valid tile")
-        offsets = tuple(
-            (float(item[0]), float(item[1])) for item in self.tile_grid_offsets
-        )
-        if (
-            not offsets
-            or any(len(item) != 2 for item in self.tile_grid_offsets)
-            or any(not 0.0 <= value < 1.0 for item in offsets for value in item)
-            or len(set(offsets)) != len(offsets)
-        ):
-            raise ValueError(
-                "tile_grid_offsets must be distinct (x, y) core fractions in [0, 1)"
-            )
-        object.__setattr__(self, "tile_grid_offsets", offsets)
-        if not 0.0 <= self.masked_rematch_target_valid_fraction <= 1.0:
-            raise ValueError("masked_rematch_target_valid_fraction must be in [0, 1]")
-        if self.layout_dedup_m <= 0:
-            raise ValueError("layout_dedup_m must be positive")
-        if self.layout_field_merge not in {"primary_first", "union"}:
-            raise ValueError("layout_field_merge must be 'primary_first' or 'union'")
-        if self.tile_sampling not in {"per_tile", "pair_cache"}:
-            raise ValueError("tile_sampling must be 'per_tile' or 'pair_cache'")
-        if self.layout_gap_minimum_agreeing_matches is not None and (
-            isinstance(self.layout_gap_minimum_agreeing_matches, bool)
-            or not isinstance(self.layout_gap_minimum_agreeing_matches, int)
-            or self.layout_gap_minimum_agreeing_matches < 1
-        ):
-            raise ValueError("layout_gap_minimum_agreeing_matches must be a positive integer")
-        if self.layout_gap_agreement_distance_m is not None and not (
-            0 < self.layout_gap_agreement_distance_m < float("inf")
-        ):
-            raise ValueError("layout_gap_agreement_distance_m must be finite and positive")
-
-    @property
-    def layered_layout(self) -> bool:
-        """Whether a location can be matched by more than one fine tile."""
-        return (
-            len(self.tile_grid_offsets) > 1
-            or self.masked_rematch_target_valid_fraction > 0
-        )
 
     @property
     def tile_core_size_m(self) -> float:
@@ -141,7 +68,26 @@ class MatcherConfig:
 
 @dataclass(frozen=True)
 class FieldConfig:
-    """Pair-field consensus settings; every distance is in metres."""
+    """Pair-field consensus and composition sampling; every distance is in metres.
+
+    Matching stores each pair's field with the node rule (``neighbour_count`` nearest
+    matches within ``maximum_neighbour_distance_m``, at least ``minimum_agreeing_matches``
+    agreeing within ``agreement_distance_m``) on a ``grid_spacing_m`` grid.
+
+    Composition then re-estimates the nodes the rule could not (``field.refield``): the
+    24 nearest matches with 10 agreeing within 500 m (the gated fallback,
+    docs/field_rule_decision.md). Only composition uses these, so they are not part of
+    the matching fingerprint.
+
+    A point is moved by interpolating its node triangle, except where the triangle's
+    nodes disagree by more than the point's own estimate disagrees with its matches
+    (shear lines, leads) or the field has a hole: there the point-local estimate is used
+    (``point_*``: the nearest matches within ``point_neighbour_distance_m``, agreeing
+    within ``point_agreement_distance_m``; field.refine_shear_samples). Points still
+    without a sample are bridged by a rigid triangle of nodes up to
+    ``rigid_bridge_edge_m`` apart whose displacements differ by at most
+    ``rigid_bridge_spread_m``.
+    """
 
     grid_spacing_m: float = 4_000.0
     neighbour_count: int = 12
@@ -149,101 +95,41 @@ class FieldConfig:
     maximum_neighbour_distance_m: float = 6_000.0
     agreement_distance_m: float = 1_000.0
     maximum_triangle_edge_m: float = 6_400.0
-    # Strong-first node consensus (off by default; field.py estimate_field). With a low
-    # matcher threshold (matcher.coarse_confidence_threshold) the nearest matches of a
-    # node are mostly weak ones, which dilute the consensus: nodes are first estimated
-    # from matches scoring at least strong_match_score, and only nodes that fail are
-    # re-estimated from every match, with fallback_neighbour_count nearest (None: the
-    # node rule's neighbour_count) and, if set, a stricter agreement for those fallback
-    # nodes (August 2020: 24 nearest with 8 agreeing within 1 km gave 24 % gross errors at
-    # buoys among the nodes it added; 10 within 500 m gave 9 %).
-    strong_match_score: float | None = None
-    fallback_neighbour_count: int | None = None
-    fallback_minimum_agreeing_matches: int | None = None
-    fallback_agreement_distance_m: float | None = None
-    # Off by default since October 2026: at MOSAiC and Beaufort buoys the points it
-    # adds were 2-3x less accurate than measured nodes at the same lags.
-    missing_node_fallback: bool = False
-    # Re-estimate every pair's field at composition from its stored matches, with the
-    # current node rule, strong_match_score and fallback_* settings, on the stored grid.
-    # Those settings then describe composition only: stored products are matched with the
-    # plain node rule, so one pair store serves every field rule (no rematching). Needs
-    # retain_pair_matches. Compare: missing_node_fallback only adds nodes to a baseline.
-    refield: bool = False
-    # Composition-time gap filling, used only where a point has no usable triangle
-    # (off by default; field.py fill_gaps). Rigid: accept a triangle of accepted
-    # nodes with edges up to gap_fill_rigid_edge_m when its node displacements
-    # differ by at most gap_fill_rigid_spread_m. Point-local: estimate the point's
-    # own motion from the raw matches around it (needs retained matches). Neither
-    # changes a pair product, so neither is in the matching fingerprint. Tested on
-    # the January 2020 week and MOSAiC Jan-Apr 2020 (November 2026) with 12800 m /
-    # 300 m and 12 matches within 3 km, 8 agreeing within 500 m.
-    gap_fill_rigid_edge_m: float | None = None
-    gap_fill_rigid_spread_m: float = 300.0
-    gap_fill_point_neighbour_count: int | None = None
-    gap_fill_point_minimum_agreeing_matches: int = 8
-    gap_fill_point_neighbour_distance_m: float = 3_000.0
-    gap_fill_point_agreement_distance_m: float = 500.0
-    # Shear-zone point estimates (off by default; field.py refine_shear_samples). A point
-    # is normally moved by linear interpolation between three 4 km nodes, which blends the
-    # two sides of a lead or shear line running between them. Where those three nodes
-    # disagree by more than the point's own point-local estimate (gap_fill_point_*
-    # settings) disagrees with its matches (its maximum residual), that estimate is used
-    # instead; in coherent ice the interpolation, whose errors neighbouring points share,
-    # is kept. No threshold of its own. Points without a sample get their own estimate
-    # too, before any rigid-triangle bridge (gap filling then trusts nearby matches
-    # first). Needs every raw match of each pair at composition.
-    # Tested November 2026 on the Jan-Apr 2020 stored pairs: displacement at MOSAiC and
-    # IABP buoys, p90 152 -> 124 m (median 352 -> 88 m where the nodes disagree by more
-    # than 1 km); deformation of MOSAiC buoy triangles, median error 2-4 km 0.0122 ->
-    # 0.0117 /day, 4-8 km 0.0079 -> 0.0072 /day.
-    shear_point_estimates: bool = False
-
-    def matching_view(self) -> "FieldConfig":
-        """The settings that estimate a pair's stored field: with ``refield`` the node
-        rule is plain (strong-first and fallback settings apply at composition only)."""
-        if not self.refield:
-            return self
-        return replace(self, strong_match_score=None, fallback_neighbour_count=None,
-                       fallback_minimum_agreeing_matches=None,
-                       fallback_agreement_distance_m=None)
+    fallback_neighbour_count: int = 24
+    fallback_minimum_agreeing_matches: int = 10
+    fallback_agreement_distance_m: float = 500.0
+    point_neighbour_count: int = 12
+    point_minimum_agreeing_matches: int = 8
+    point_neighbour_distance_m: float = 3_000.0
+    point_agreement_distance_m: float = 500.0
+    rigid_bridge_edge_m: float = 12_800.0
+    rigid_bridge_spread_m: float = 300.0
 
     def __post_init__(self) -> None:
-        _require_positive({
-            key: value for key, value in asdict(self).items()
-            if key not in ("missing_node_fallback", "shear_point_estimates", "strong_match_score", "refield") and value is not None
-        })
-        if not isinstance(self.missing_node_fallback, bool):
-            raise ValueError("missing_node_fallback must be a boolean")
-        if not isinstance(self.shear_point_estimates, bool):
-            raise ValueError("shear_point_estimates must be a boolean")
-        if not isinstance(self.refield, bool):
-            raise ValueError("refield must be a boolean")
-        if self.shear_point_estimates and self.gap_fill_point_neighbour_count is None:
-            raise ValueError("shear_point_estimates requires the gap_fill_point_* settings")
+        _require_positive(asdict(self))
+        for name in ("neighbour_count", "minimum_agreeing_matches", "fallback_neighbour_count",
+                     "fallback_minimum_agreeing_matches", "point_neighbour_count",
+                     "point_minimum_agreeing_matches"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer")
         if self.minimum_agreeing_matches > self.neighbour_count:
             raise ValueError("minimum_agreeing_matches exceeds neighbour_count")
-        if (
-            self.gap_fill_rigid_edge_m is not None
-            and self.gap_fill_rigid_edge_m <= self.maximum_triangle_edge_m
-        ):
-            raise ValueError("gap_fill_rigid_edge_m must exceed maximum_triangle_edge_m")
-        if self.gap_fill_point_neighbour_count is not None and (
-            isinstance(self.gap_fill_point_neighbour_count, bool)
-            or not isinstance(self.gap_fill_point_neighbour_count, int)
-            or self.gap_fill_point_minimum_agreeing_matches
-            > self.gap_fill_point_neighbour_count
-        ):
-            raise ValueError(
-                "gap_fill_point_neighbour_count must be an integer of at least "
-                "gap_fill_point_minimum_agreeing_matches"
-            )
+        if self.fallback_minimum_agreeing_matches > self.fallback_neighbour_count:
+            raise ValueError("fallback_minimum_agreeing_matches exceeds fallback_neighbour_count")
+        if self.point_minimum_agreeing_matches > self.point_neighbour_count:
+            raise ValueError("point_minimum_agreeing_matches exceeds point_neighbour_count")
+        if self.rigid_bridge_edge_m <= self.maximum_triangle_edge_m:
+            raise ValueError("rigid_bridge_edge_m must exceed maximum_triangle_edge_m")
 
     @property
-    def gap_filling(self) -> bool:
-        return (
-            self.gap_fill_rigid_edge_m is not None
-            or self.gap_fill_point_neighbour_count is not None
+    def fallback(self) -> "FieldConfig":
+        """The node rule for nodes the plain rule cannot estimate."""
+        return replace(
+            self,
+            neighbour_count=self.fallback_neighbour_count,
+            minimum_agreeing_matches=self.fallback_minimum_agreeing_matches,
+            agreement_distance_m=self.fallback_agreement_distance_m,
         )
 
 
@@ -252,11 +138,9 @@ class RoutingConfig:
     """Pair planning and causal pair routing settings."""
 
     planning_grid_spacing_m: float = 4_000.0
-    mode: Literal["same_center", "sequential", "sequential_local"] = (
-        "sequential_local"
-    )
-    initial: Literal["same_center", "phase_correlation"] = "phase_correlation"
-    phase_correlation_failure: Literal["same_center", "error"] = "same_center"
+    # Every pair starts from one phase-correlation translation of the whole overlap
+    # (same centre if it fails); below this response the same-centre start is also
+    # matched and the better pair result kept.
     phase_correlation_minimum_response: float = 0.05
     residual_edge_recovery: bool = True
     candidate_minimum_elapsed_hours: float = 1.0
@@ -265,12 +149,12 @@ class RoutingConfig:
     candidate_minimum_overlap_area_m2: float = 1_024_000_000.0
     exclude_same_acquisition_pass: bool = True
     require_orbit_metadata: bool = False
+    # Pair allow-list for experiments (empty: every planned pair).
     candidate_pair_ids: tuple[str, ...] = ()
-    coarse_matching: bool = True
+    # Each fine tile's target window is placed by one coarse (320 m) match centred on it.
     coarse_pixel_size_m: float = 320.0
     coarse_minimum_matches: int = 12
     coarse_support_radius_m: float = 35_840.0
-    coarse_window_stride: int = 1
     # Next-observation primary selection (planning.py _next_observation_selection). Each
     # source image's planning cells (4 km, imaged by both images, no drift allowance) go
     # to the earliest later candidate image that images them, so every piece of ice is
@@ -278,16 +162,15 @@ class RoutingConfig:
     # when it is the next observation for at least next_observation_minimum_cells cells.
     # Cells whose next observation is more than next_observation_backup_after_hours away
     # (longer pairs fail more often, mostly in fast drift) also get the following
-    # observation as a backup (production: 30 h). plan_surface_cells drops cells that the
-    # surface gate excludes at the source time (land >= land_minimum_inland_km inland,
-    # point open water) before planning (production: on).
+    # observation as a backup. plan_surface_cells drops cells that the surface gate excludes
+    # at the source time (land >= land_minimum_inland_km inland, point open water) before
+    # planning (needs a surface source, so off by default).
     # next_observation_edge_drift_m_per_day: cells closer to the target footprint's edge than
     # this speed times the interval may drift out of the target before it is acquired; they
-    # keep the pair but also get the following observation as a backup (None: off;
-    # production: 10 km/day, set by scripts/prepare_chain_olivia.py).
+    # keep the pair but also get the following observation as a backup (None: off).
     next_observation_minimum_cells: int = 25
-    next_observation_backup_after_hours: float | None = None
-    next_observation_edge_drift_m_per_day: float | None = None
+    next_observation_backup_after_hours: float | None = 30.0
+    next_observation_edge_drift_m_per_day: float | None = 10_000.0
     plan_surface_cells: bool = False
 
     def __post_init__(self) -> None:
@@ -309,8 +192,6 @@ class RoutingConfig:
             raise ValueError("plan_surface_cells must be a boolean")
         if not 0 < self.planning_grid_spacing_m < float("inf"):
             raise ValueError("planning_grid_spacing_m must be finite and positive")
-        if not isinstance(self.coarse_matching, bool):
-            raise ValueError("coarse_matching must be a boolean")
         for name in ("coarse_pixel_size_m", "coarse_support_radius_m"):
             value = getattr(self, name)
             if not 0 < value < float("inf"):
@@ -321,13 +202,6 @@ class RoutingConfig:
             or self.coarse_minimum_matches < 1
         ):
             raise ValueError("coarse_minimum_matches must be a positive integer")
-        if (
-            isinstance(self.coarse_window_stride, bool)
-            or not isinstance(self.coarse_window_stride, int)
-            or self.coarse_window_stride < 1
-            or self.coarse_window_stride % 2 == 0
-        ):
-            raise ValueError("coarse_window_stride must be a positive odd integer")
         if not 0 <= self.phase_correlation_minimum_response <= 1:
             raise ValueError(
                 "phase_correlation_minimum_response must be in [0, 1]"
@@ -411,8 +285,8 @@ class TrajectoryConfig:
     """Observed trajectory construction settings in projected metres."""
 
     add_as_coverage_enters: bool = True
-    new_point_exclusion_radius_m: float = 2_000.0
-    # Merge duplicate trajectories (off by default). When the positions of two or more
+    new_point_exclusion_radius_m: float = 3_000.0
+    # Merge duplicate trajectories (None: off). When the positions of two or more
     # trajectories in one image lie within this distance (chained), only the one with the
     # longest history continues (then more selected matches, lower residual, identity, as
     # in the convergence audit); the others end there and are recorded in
@@ -420,20 +294,18 @@ class TrajectoryConfig:
     # replacement and the old trajectory, continued later, both persist: in Jan-Apr 2020,
     # 91 % of trajectories < 1 km apart were already that close when first in one image
     # (median 0.39 km) and kept their separation (median change 20 m over ~39 days).
-    merge_radius_m: float | None = None
+    merge_radius_m: float | None = 250.0
     # Merge only young duplicates (None: any). A trajectory is ended by a merge only if it
     # is at most this old (hours since it was created) and was never positioned in the same
     # image as its survivor before. Duplicates are mostly reseeds on ice already tracked
     # (Jan-Apr 2020: 85-88 % of merges ended a trajectory that never shared an image with
     # its survivor, median age 1 day); established trajectories with their own history are
     # kept even when they converge, since they may follow different ice.
-    merge_maximum_younger_age_hours: float | None = None
+    merge_maximum_younger_age_hours: float | None = 48.0
 
     def __post_init__(self) -> None:
-        if self.merge_maximum_younger_age_hours is not None and (
-            self.merge_radius_m is None or not self.merge_maximum_younger_age_hours > 0
-        ):
-            raise ValueError("merge_maximum_younger_age_hours needs merge_radius_m and must be positive")
+        if self.merge_maximum_younger_age_hours is not None and not self.merge_maximum_younger_age_hours > 0:
+            raise ValueError("merge_maximum_younger_age_hours must be positive")
         if self.new_point_exclusion_radius_m <= 0:
             raise ValueError("new_point_exclusion_radius_m must be positive")
         if self.merge_radius_m is not None and not 0 < self.merge_radius_m < self.new_point_exclusion_radius_m:
@@ -458,7 +330,6 @@ class RunConfig:
     trajectories: TrajectoryConfig = dataclass_field(
         default_factory=TrajectoryConfig
     )
-    retain_pair_matches: bool = True
     surface: SurfaceConfig = dataclass_field(default_factory=SurfaceConfig)
     # Shared store for primary pair products, keyed by matching fingerprint
     # (pair_identity.py) so runs with the same matching settings reuse each other's
@@ -486,14 +357,6 @@ class RunConfig:
             raise ValueError("routing.plan_surface_cells requires surface.land_raster or point SIC")
         if self.matcher.scene_mask_invalid_from == 3 and not self.surface.land_raster:
             raise ValueError("ignoring the scene land mask requires surface.land_raster")
-        if self.field.gap_fill_point_neighbour_count is not None and not self.retain_pair_matches:
-            raise ValueError("point-local gap filling requires retain_pair_matches")
-        if self.field.missing_node_fallback and not self.retain_pair_matches:
-            raise ValueError("missing_node_fallback requires retain_pair_matches")
-        if self.field.refield and not self.retain_pair_matches:
-            raise ValueError("refield requires retain_pair_matches")
-        if self.field.shear_point_estimates and not self.retain_pair_matches:
-            raise ValueError("shear_point_estimates requires retain_pair_matches")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -547,8 +410,8 @@ def load_config(path: str | Path) -> RunConfig:
     for name in ("repository", "checkpoint"):
         if matcher_values.get(name):
             matcher_values[name] = str(_resolve_path(base, matcher_values[name]))
-    resolved["matcher"] = _construct(MatcherConfig, matcher_values)
-    resolved["field"] = _construct(FieldConfig, resolved.get("field", {}))
+    resolved["matcher"] = _construct(MatcherConfig, _without_removed(matcher_values, "matcher"))
+    resolved["field"] = _construct(FieldConfig, _without_removed(resolved.get("field", {}), "field"))
     resolved["routing"] = _construct(
         RoutingConfig, _without_removed(resolved.get("routing", {}), "routing")
     )
@@ -566,7 +429,7 @@ def load_config(path: str | Path) -> RunConfig:
         if surface_values.get(name):
             surface_values[name] = str(_resolve_path(base, surface_values[name]))
     resolved["surface"] = _construct(SurfaceConfig, surface_values)
-    return _construct(RunConfig, resolved)
+    return _construct(RunConfig, _without_removed(resolved, "run"))
 
 
 def _construct(cls: type[T], values: dict[str, Any]) -> T:
@@ -589,11 +452,31 @@ def _require_positive(values: dict[str, Any]) -> None:
 
 
 _ANY = object()
-# Settings of removed methods (continuation passes, per-target coverage selection, the
-# drift-prior and assigned-tile experiments). Configurations written before their
-# removal still load when these describe the kept method: _ANY values are ignored (they
-# never changed the kept path), others must equal the kept behaviour.
+# Settings of removed methods. Configurations written before their removal still load
+# when these describe the kept method: _ANY values are ignored (they never changed the
+# kept path, or the kept path replaced them), others must equal the kept behaviour.
 _REMOVED_SETTINGS = {
+    "run": {"retain_pair_matches": True},
+    "matcher": {
+        # Layered tile layouts and cached lattice sampling (tested 2026, not adopted).
+        "tile_grid_offsets": [[0.0, 0.0]],
+        "masked_rematch_target_valid_fraction": 0.0,
+        "layout_dedup_m": _ANY,
+        "layout_field_merge": _ANY,
+        "layout_gap_minimum_agreeing_matches": _ANY,
+        "layout_gap_agreement_distance_m": _ANY,
+        "tile_sampling": _ANY,
+        # Matcher threshold and tile contrast (melt-season tests, not adopted).
+        "coarse_confidence_threshold": None,
+        "tile_contrast": "scene",
+    },
+    "field": {
+        # The gated fallback at composition replaced these switches.
+        "strong_match_score": _ANY,
+        "missing_node_fallback": False,
+        "refield": _ANY,
+        "shear_point_estimates": _ANY,
+    },
     "routing": {
         "primary_selection": "next_observation",
         # Ignored by next-observation selection, so any value describes the kept method.
@@ -607,16 +490,37 @@ _REMOVED_SETTINGS = {
         "recovery_target_policy": _ANY,
         "recovery_minimum_target_valid_fraction": _ANY,
         "recovery_target_valid_window_m": _ANY,
-        # Part of the matching fingerprint at this value (pair_identity.py).
-        "targeted_selection_buffer_m": 6_400.0,
+        "targeted_selection_buffer_m": _ANY,
+        # Primary pairs have no preceding field, so the sequential modes never applied.
+        "mode": _ANY,
+        "initial": "phase_correlation",
+        "phase_correlation_failure": _ANY,
+        "coarse_matching": True,
+        "coarse_window_stride": 1,
     },
     "trajectories": {"convergence_audit_radius_m": _ANY},
+}
+# Renamed settings: old name -> current name.
+_RENAMED_SETTINGS = {
+    "field": {
+        "gap_fill_point_neighbour_count": "point_neighbour_count",
+        "gap_fill_point_minimum_agreeing_matches": "point_minimum_agreeing_matches",
+        "gap_fill_point_neighbour_distance_m": "point_neighbour_distance_m",
+        "gap_fill_point_agreement_distance_m": "point_agreement_distance_m",
+        "gap_fill_rigid_edge_m": "rigid_bridge_edge_m",
+        "gap_fill_rigid_spread_m": "rigid_bridge_spread_m",
+    },
 }
 
 
 def _without_removed(values: dict[str, Any], section: str) -> dict[str, Any]:
     kept = dict(values)
-    for name, required in _REMOVED_SETTINGS[section].items():
+    for old, new in _RENAMED_SETTINGS.get(section, {}).items():
+        if old in kept:
+            value = kept.pop(old)
+            if value is not None:
+                kept.setdefault(new, value)
+    for name, required in _REMOVED_SETTINGS.get(section, {}).items():
         if name in kept:
             value = kept.pop(name)
             if required is not _ANY and value != required:
