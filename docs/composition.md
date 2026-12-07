@@ -67,10 +67,13 @@ observed point; another valid incoming pair may still continue the trajectory. A
 target frame but valid on another frame of the same acquisition pass (same platform and absolute orbit, seconds apart)
 is accepted.
 
-With `continue_from_latest_only` (off by default) a trajectory continues only from its latest position, so each
-trajectory is a single path in time. Two overlapping scenes less than an hour apart are often both reached from the same
-earlier scene (no pair between them is planned); the observation on the later one then replaces the earlier one, and
-rows are written an hour late so that this is possible.
+With `continue_from_latest_only` (off by default) each trajectory is a single path in time: it continues from its
+latest observation. Two exceptions replace observations instead of forking the trajectory. Two overlapping scenes less
+than an hour apart are often both reached from the same earlier scene (no pair between them is planned); the
+observation on the later one replaces the earlier one. And when the latest observation is a dead end (no pair to this
+image or to a later one supports it), a pair from an earlier observation of the trajectory may continue it, and the
+observations after that one are dropped. Rows are written only once they can no longer be replaced (after the longest
+pair).
 
 ## Land and open water
 
