@@ -100,6 +100,35 @@ end there and are recorded in `trajectory-merges-v1.parquet`. With
 trajectory is ended only if it is at most that old and was never positioned in the same
 image as its survivor.
 
+## Known issue: duplicate seeding from scenes under 1 h apart
+
+Found 7 December 2026 in the January–April 2020 composition (`jan-apr2020-nextobs-merge48`, release
+`limosat_eloftr_v0` and its chain-only copy). Not fixed yet.
+
+**What happens.** A seed is skipped when an existing trajectory lies within `new_point_exclusion_radius_m`
+(3 km), but the occupancy check (`_active_positions(positions[step])` in `trajectory.py`) only sees trajectories
+already observed on the current image. Pairs shorter than 1 hour are never planned, so when two overlapping
+scenes are about 50 minutes apart (typically Sentinel-1A and 1B passes), the trajectories seeded on the
+first scene never reach the second. The second scene then seeds the same 4 km grid nodes again.
+
+**How much.** 158,554 trajectories (3.2% of grid seeds) start at a node that was seeded less than 1 hour
+earlier (median 49 minutes). They hold 3.06 million observations (2.5% of the chain-only file). They
+concentrate where 1A and 1B swaths overlap: up to 20% of seeds in parts of the Nansen Basin, the Barents and
+Kara seas and along swath-overlap stripes in the western Arctic, and near zero elsewhere.
+
+**Effect.** The two trajectories are different but very close parcels, so they do not add independent
+coverage: median separation about 1 km a day after seeding and 0.5 km after 30 days. 65% of pairs stay within
+1 km and 93% are observed together on a later scene. Most stay further apart than the 250 m merge radius, so
+merging does not remove them. They make the spacing uneven (tight pairs on a 4 km design) and mean that
+neighbouring trajectories are not independent samples. In 91% of pairs the older trajectory lasts at least as
+long as the younger one.
+
+**Fix to test.** Make the occupancy check also include the latest positions of trajectories observed on any
+image less than `candidate_minimum_elapsed_hours` (1 h) earlier, advected or not. Advection makes no practical
+difference at a 3 km radius (median drift in 50 minutes is about 250 m). For released files, dropping the
+younger trajectory of each pair is a workaround. Evidence and figures: `~/projects/eloftr-tree-guide/spacing/`
+(`dup.py`, `duplicate_seeds.png`, `spacing_*.png`).
+
 ## Initial QC policy
 
 This branch does not import the ORB production QC protocol wholesale. Its first
