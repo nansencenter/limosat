@@ -67,8 +67,10 @@ observed point; another valid incoming pair may still continue the trajectory. A
 target frame but valid on another frame of the same acquisition pass (same platform and absolute orbit, seconds apart)
 is accepted.
 
-`continue_from_latest_only` (off) restricts continuation to the latest position, so that trajectories are chains rather
-than trees.
+With `continue_from_latest_only` (off by default) a trajectory continues only from its latest position, so each
+trajectory is a single path in time. Two overlapping scenes less than an hour apart are often both reached from the same
+earlier scene (no pair between them is planned); the observation on the later one then replaces the earlier one, and
+rows are written an hour late so that this is possible.
 
 ## Land and open water
 
