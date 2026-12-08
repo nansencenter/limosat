@@ -39,12 +39,11 @@ def link(trajectory, source_scene, target_scene, source_hours, target_hours, x0,
 
 def rows():
     return [
-        # trajectory 5 is a tree. From the first observation R (0 h, scene 0) one branch runs R -> a1 (2 h) -> a2 (5 h) -> a3 (8 h), the
-        # other R -> b1 (30 h). The latest observation is b1, the deepest one is a3.
+        # trajectory 5: R (0 h, scene 0) -> a1 (2 h) -> a2 (5 h) -> a3 (8 h) -> b1 (30 h)
         link(5, 0, 1, 0, 2, 1000.0, 2000.0, 1500.0, 2100.0),
         link(5, 1, 2, 2, 5, 1500.0, 2100.0, 1900.0, 2300.0, exceeds=True),
         link(5, 2, 3, 5, 8, 1900.0, 2300.0, 2200.0, 2500.0),
-        link(5, 0, 4, 0, 30, 1000.0, 2000.0, 5000.0, 2600.0, local=True),
+        link(5, 3, 4, 8, 30, 2200.0, 2500.0, 5000.0, 2600.0, local=True),
         # trajectory 2: starts earlier, one review link
         link(2, 5, 2, -3, 5, -3000.0, -4000.0, -2800.0, -4200.0, local=True),
         # trajectory 9: starts later, two links
@@ -92,47 +91,26 @@ def read(out):
     return manifest, ds
 
 
-def test_default_publishes_the_whole_tree_with_source_point_index(tmp_path):
+def test_publishes_one_path_per_trajectory(tmp_path):
     source, out, manifest = build(tmp_path)
     manifest, ds = read(out)
     try:
         assert ds.featureType == "trajectory" and "CF-1.8" in ds.Conventions
-        # trajectories 2, 5, 8, 9 are published (7 has only a rejected link); trajectory 5 is a tree of four links from R
+        # trajectories 2, 5, 8, 9 are published (7 has only a rejected link)
         assert list(ds["rowsize"][:]) == [2, 5, 2, 3]
         assert manifest["totals"] == {"rows": 12, "trajectories": 4, "displacements": 8}
-        entry = manifest["files"][0]
-        assert entry["links_rejected_not_published"] == 2 and entry["links_off_chain_not_published"] == 0
-        assert manifest["chain_rule"]["rule"] == "none" and ds.chain_rule.startswith("none")
+        assert manifest["files"][0]["links_rejected_not_published"] == 2
+        assert "source_point_index" not in ds.variables and "chain_rule" not in manifest
         # ordered by start time: 2 (-3 h), 5 (0 h), 8 (2 h), 9 (5 h)
         assert list(ds["time_start"][:]) == [(T0 + timedelta(hours=h)).timestamp() for h in (-3, 0, 2, 5)]
         # the identifier is the composition's own: the same in every file of the composition
         assert ids_of(ds) == [tid(n) for n in (2, 5, 8, 9)]
         assert list(ds["point_index"][:]) == [0, 1, 0, 1, 2, 3, 4, 0, 1, 0, 1, 2]
-        # trajectory 5: R (0 h), a1 (2 h), a2 (5 h), a3 (8 h), b1 (30 h); b1 starts at R, not at the previous row a3
-        assert list(ds["source_point_index"][:]) == [-1, 0, -1, 0, 1, 2, 0, -1, 0, -1, 0, 1]
+        # every displacement starts at the previous row
         offset = np.r_[0, np.cumsum(ds["rowsize"][:])]
-        x, dx = ds["x_m"][:], ds["dx_m"][:]
-        assert x[offset[1] + 4] == 5000.0 and dx[offset[1] + 4] == pytest.approx(4000.0) and np.isnan(dx[offset[1]])
-    finally:
-        ds.close()
-
-
-@pytest.mark.parametrize("rule, rowsize, off_chain", [("latest", [2, 2, 2, 3], 3), ("deepest", [2, 4, 2, 3], 1)])
-def test_chain_rules_publish_one_chain_per_trajectory(tmp_path, rule, rowsize, off_chain):
-    _, out, manifest = build(tmp_path, chain_rule=rule)
-    manifest, ds = read(out)
-    try:
-        assert list(ds["rowsize"][:]) == rowsize
-        assert manifest["files"][0]["links_off_chain_not_published"] == off_chain
-        assert manifest["chain_rule"]["rule"] == rule
-        pidx, source = ds["point_index"][:], ds["source_point_index"][:]
-        assert np.array_equal(source[pidx > 0], pidx[pidx > 0] - 1)           # every displacement starts at the previous row
-        if rule == "deepest":
-            offset = np.r_[0, np.cumsum(ds["rowsize"][:])]
-            assert list(ds["x_m"][:][offset[1]:offset[1] + 4]) == [1000.0, 1500.0, 1900.0, 2200.0]
-            assert ds["quality_flags"][:][offset[1] + 2] == 1
-        else:
-            assert 1500.0 not in ds["x_m"][:]                                  # a1 lies off the chain R -> b1
+        x, dx, pidx = ds["x_m"][:], ds["dx_m"][:], ds["point_index"][:]
+        assert np.allclose(x[pidx > 0] - dx[pidx > 0], x[np.flatnonzero(pidx > 0) - 1]) and np.isnan(dx[pidx == 0]).all()
+        assert x[offset[1] + 4] == 5000.0 and dx[offset[1] + 4] == pytest.approx(2800.0)
     finally:
         ds.close()
 
@@ -166,51 +144,6 @@ def test_rejected_links_are_not_published_but_counted(tmp_path):
     assert manifest["files"][0]["links_rejected_not_published"] == 2
 
 
-def _brute_force_chain(links, rule):
-    """links: (trajectory, start, end). Walk the tree of every trajectory in plain Python."""
-    kept = np.zeros(len(links), dtype=bool)
-    for traj in {t for t, _, _ in links}:
-        mine = [i for i, (t, _, _) in enumerate(links) if t == traj]
-        by_end = {links[i][2]: i for i in mine}
-        depth = {}
-
-        def depth_of(i):
-            if i not in depth:
-                parent = by_end.get(links[i][1])
-                depth[i] = 1 + (depth_of(parent) if parent is not None else 0)
-            return depth[i]
-        children = {links[i][1] for i in mine}
-        leaves = [i for i in mine if links[i][2] not in children]
-        pick = max(leaves, key=(lambda i: links[i][2]) if rule == "latest" else (lambda i: (depth_of(i), links[i][2])))
-        while pick is not None:
-            kept[pick] = True
-            pick = by_end.get(links[pick][1])
-    return kept
-
-
-@pytest.mark.parametrize("rule", ["latest", "deepest"])
-def test_select_chain_agrees_with_a_plain_walk_of_random_trees(rule):
-    rng = np.random.default_rng(3)
-    links = []
-    for traj in range(1, 40):
-        times = [0]
-        for _ in range(int(rng.integers(1, 14))):
-            source = int(rng.choice(times))                                    # a link starts at any earlier observation
-            end = int(times[-1] + rng.integers(1, 9))
-            links.append((traj, source, end))
-            times.append(end)
-    order = rng.permutation(len(links))
-    links = [links[i] for i in order]
-    tk = np.array([t for t, _, _ in links], dtype=np.uint64)
-    mask, stats = publish.select_chain(tk, np.array([s for _, s, _ in links]), np.array([e for _, _, e in links]), rule)
-    assert np.array_equal(mask, _brute_force_chain(links, rule))
-    assert stats["trajectories"] == 39 and stats["kept"] == int(mask.sum())
-    # every kept link starts at the end of another kept link of its trajectory or is the first of the chain
-    ends = {(t, e) for (t, _, e), k in zip(links, mask) if k}
-    firsts = [(t, s) for (t, s, e), k in zip(links, mask) if k and (t, s) not in ends]
-    assert len(firsts) == 39
-
-
 def test_validation_detects_a_modified_value(tmp_path):
     source, out, manifest = build(tmp_path)
     entry = manifest["files"][0]
@@ -227,11 +160,15 @@ def test_validation_detects_a_modified_value(tmp_path):
         publish.validate(source, out, 1)
 
 
-def test_a_displacement_that_does_not_start_at_an_observation_stops_the_build(tmp_path):
+@pytest.mark.parametrize("bad", [
+    link(5, 1, 2, 2, 5, 1501.0, 2100.0, 1900.0, 2300.0, exceeds=True),    # starts 1 m away from a1
+    link(5, 2, 4, 5, 30, 1900.0, 2300.0, 5000.0, 2600.0, local=True),     # b1 from a2, not from a3: a tree
+])
+def test_a_displacement_that_does_not_start_at_the_previous_observation_stops_the_build(tmp_path, bad):
     records = rows()
-    records[1] = link(5, 1, 2, 2, 5, 1501.0, 2100.0, 1900.0, 2300.0, exceeds=True)   # starts 1 m away from a1
+    records[1 if bad["end_time_utc"] == T0 + timedelta(hours=5) else 3] = bad
     source = write_composition(tmp_path / "composition", records)
-    with pytest.raises(ValueError, match="does not start at an earlier observation"):
+    with pytest.raises(ValueError, match="does not start at the previous observation"):
         publish.build(source, tmp_path / "release", "test_v1", tmp_dir=tmp_path / "spill", validate_output=False,
                       bucket_observations=4, batch_rows=4)
     assert not (tmp_path / "spill").exists()                                 # scratch files are removed on failure
@@ -252,7 +189,7 @@ def test_single_bucket_and_many_buckets_give_the_same_file(tmp_path):
     _, a = read(out_a)
     _, b = read(out_b)
     try:
-        for name in ("x_m", "y_m", "dx_m", "source_point_index", "quality_flags", "scene_index", "time", "rowsize"):
+        for name in ("x_m", "y_m", "dx_m", "point_index", "quality_flags", "scene_index", "time", "rowsize"):
             assert np.array_equal(a[name][:], b[name][:], equal_nan=a[name][:].dtype.kind == "f")
     finally:
         a.close()
@@ -273,15 +210,13 @@ def test_windows_publish_every_link_once_and_each_file_is_complete(tmp_path):
     _, b = read(out_b)
     try:
         assert ids_of(a) == [tid(n) for n in (2, 5, 8)] and ids_of(b) == [tid(n) for n in (5, 9)]
-        # file B: trajectory 5 starts with R (0 h) and a2 (5 h), carried in; its links to a3 (from a2) and b1 (from R) follow
-        assert list(b["rowsize"][:]) == [4, 3] and b.carried_in_observations == 3
-        assert list(b["point_index"][:][:4]) == [0, 1, 2, 3]
-        assert list(b["source_point_index"][:][:4]) == [-1, -1, 1, 0]
-        assert list(b["quality_flags"][:][:4]) == [255, 255, 0, 2]
-        assert np.isnan(b["dx_m"][:][:2]).all()
-        assert b["time"][:][0] == T0.timestamp() and b["time"][:][1] == (T0 + timedelta(hours=5)).timestamp()
+        # file B: trajectory 5 starts with a2 (5 h), carried in; its links to a3 and b1 follow
+        assert list(b["rowsize"][:]) == [3, 3] and b.carried_in_observations == 2
+        assert list(b["point_index"][:][:3]) == [0, 1, 2]
+        assert list(b["quality_flags"][:][:3]) == [255, 0, 2]
+        assert np.isnan(b["dx_m"][:][0]) and b["time"][:][0] == (T0 + timedelta(hours=5)).timestamp()
         # trajectory 9 starts before the window at 5 h: one carried-in row, then 8 h and 30 h
-        assert list(b["time"][:][4:7]) == [(T0 + timedelta(hours=h)).timestamp() for h in (5, 8, 30)]
+        assert list(b["time"][:][3:6]) == [(T0 + timedelta(hours=h)).timestamp() for h in (5, 8, 30)]
         # time coverage is the file's own: carried-in rows do not count; the window is recorded
         assert b.time_coverage_start == "2020-01-01T08:00:00Z" and b.window_start == "2020-01-01T06:00:00Z" and b.window_end == "none"
         assert a.carried_in_observations == 0 and list(a["rowsize"][:]) == [2, 3, 2]
@@ -289,17 +224,6 @@ def test_windows_publish_every_link_once_and_each_file_is_complete(tmp_path):
     finally:
         a.close()
         b.close()
-
-
-def test_a_window_with_a_chain_rule_carries_in_the_chains_source(tmp_path):
-    _, out, manifest = build_window(tmp_path, start="2020-01-01T06:00:00", chain_rule="latest")
-    _, ds = read(out)
-    try:
-        # trajectory 5's chain is R -> b1 (30 h): R is carried in; trajectory 9 has two links, the first starting at 5 h
-        assert list(ds["rowsize"][:]) == [2, 3]
-        assert list(ds["source_point_index"][:]) == [-1, 0, -1, 0, 1]
-    finally:
-        ds.close()
 
 
 def test_a_window_without_links_is_refused(tmp_path):
@@ -312,15 +236,15 @@ def test_a_window_without_links_is_refused(tmp_path):
                       window_start="2020-02-01", window_end="2020-01-01")
 
 
-def random_tree_rows(seed, trajectories=30):
-    """Trajectories as trees: every link starts at a random earlier observation and ends at a new hour (scene = hour)."""
+def random_path_rows(seed, trajectories=30):
+    """Trajectories as paths: every link starts at the latest observation and ends at a new hour (scene = hour)."""
     rng = np.random.default_rng(seed)
     out = []
     for n in range(1, trajectories + 1):
         t0 = int(rng.integers(0, 20))
         observations = [(t0, float(rng.uniform(-1e5, 1e5)), float(rng.uniform(-1e5, 1e5)))]
         for _ in range(int(rng.integers(1, 12))):
-            hour, x0, y0 = observations[int(rng.integers(0, len(observations)))]
+            hour, x0, y0 = observations[-1]
             end = observations[-1][0] + int(rng.integers(1, 5))
             x1, y1 = x0 + float(rng.normal(0, 800)), y0 + float(rng.normal(0, 800))
             out.append(link(n, hour, end, hour, end, x0, y0, x1, y1))
@@ -329,12 +253,12 @@ def random_tree_rows(seed, trajectories=30):
 
 
 def trajectories_of(out):
-    """{id: [(time, x, y, time of the observation the displacement starts at or None)]} of a release file."""
+    """{id: [(time, x, y, time of the previous observation or None)]} of a release file."""
     _, ds = read(out)
     try:
         ids, offset = ids_of(ds), np.r_[0, np.cumsum(ds["rowsize"][:])]
-        time, x, y, src = ds["time"][:], ds["x_m"][:], ds["y_m"][:], ds["source_point_index"][:]
-        return {i: [(float(time[r]), float(x[r]), float(y[r]), None if src[r] < 0 else float(time[offset[k] + src[r]]))
+        time, x, y = ds["time"][:], ds["x_m"][:], ds["y_m"][:]
+        return {i: [(float(time[r]), float(x[r]), float(y[r]), None if r == offset[k] else float(time[r - 1]))
                     for r in range(offset[k], offset[k + 1])] for k, i in enumerate(ids)}
     finally:
         ds.close()
@@ -342,7 +266,7 @@ def trajectories_of(out):
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_windows_reproduce_the_whole_release_trajectory_by_trajectory(tmp_path, seed):
-    records = random_tree_rows(seed)
+    records = random_path_rows(seed)
     _, whole_out, whole_manifest = build(tmp_path / "whole", records)
     cuts = [None, "2020-01-01T10:00:00", "2020-01-01T20:00:00", "2020-01-02T08:00:00", None]
     stitched, links = {}, 0
@@ -365,7 +289,7 @@ def test_validation_detects_a_wrong_carried_in_row(tmp_path):
     source, out, manifest = build_window(tmp_path, start="2020-01-01T06:00:00")
     path = out / manifest["files"][0]["file"]
     ds = netCDF4.Dataset(path, "a")
-    ds["x_m"][1] = ds["x_m"][1] + 5.0                                            # the carried-in a2 of trajectory 5
+    ds["x_m"][0] = ds["x_m"][0] + 5.0                                            # the carried-in a2 of trajectory 5
     ds.close()
     manifest["files"][0]["sha256"] = publish.sha256(path)
     (out / "manifest.json").write_text(json.dumps(manifest))
