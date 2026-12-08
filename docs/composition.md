@@ -23,9 +23,9 @@ flowchart TD
     LOOP(["Next image, in time order"]) --> C1
 
     subgraph CONT["1. Continue existing trajectories"]
-        C1["Each trajectory's latest position, sampled by<br/>every pair arriving at this image<br/>(sampled when the source image finished)"]
+        C1["Each trajectory's latest position, sampled by<br/>the pairs from its image to this one<br/>(sampled when the source image finished)"]
         C2{"Endpoint valid?<br/>on the scene (or another frame of the pass),<br/>not inland, not open water"}
-        C3["Best pair: most recent source, then most matches,<br/>lowest residual, smallest support radius"]
+        C3["New observation: one path per trajectory.<br/>Same visit (< 1 h): replaces the latest one.<br/>Past a dead end: from an earlier one"]
         C4["No supporting pair: no row on this image (a gap).<br/>It can continue later from the same position"]
         C1 --> C2
         C2 -- yes --> C3
@@ -56,10 +56,10 @@ flowchart TD
 
 ## Continuation
 
-At each image (in UTC order) a trajectory continues from its most recent position through the incoming primary pair
-field that supports it best: the most recent source, then more agreeing matches, lower residual and support radius.
-Gaps are not stored: a trajectory has no row on an image that a pair from its last position reaches without supporting
-it, and it may continue later through another pair.
+At each image (in UTC order) a trajectory continues from its latest observation, through the primary pair from that
+observation's image to this one, so every trajectory is one path in time. Gaps are not stored: a trajectory has no
+row on an image that a pair from its latest observation reaches without supporting it, and it may continue later
+through another pair from that observation.
 
 Before choosing an incoming pair, composition checks each inferred endpoint against that target image's raster bounds
 and invalid-pixel band. An endpoint outside the raster or on a pixel with mask value at least 2 cannot become an
@@ -67,9 +67,8 @@ observed point; another valid incoming pair may still continue the trajectory. A
 target frame but valid on another frame of the same acquisition pass (same platform and absolute orbit, seconds apart)
 is accepted.
 
-With `continue_from_latest_only` (off by default) each trajectory is a single path in time: it continues from its
-latest observation. Two exceptions replace observations instead of forking the trajectory. Two overlapping scenes less
-than an hour apart are often both reached from the same earlier scene (no pair between them is planned); the
+Two exceptions replace observations instead of forking the trajectory. Two overlapping scenes less than an hour apart
+are often both reached from the same earlier scene (no pair between them is planned, the minimum is one hour); the
 observation on the later one replaces the earlier one. And when the latest observation is a dead end (no pair to this
 image or to a later one supports it), a pair from an earlier observation of the trajectory may continue it, and the
 observations after that one are dropped. Rows are written only once they can no longer be replaced (after the longest

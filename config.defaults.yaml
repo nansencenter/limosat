@@ -90,4 +90,3 @@ surface:
 trajectories:
   add_as_coverage_enters: true
   new_point_exclusion_radius_m: 2000.0  # production: 3000.0
-  continue_from_latest_only: false  # experimental: no continuation from an earlier position

@@ -290,12 +290,8 @@ class TrajectoryConfig:
     # position at the image time: those observed on the image and, by predicted occupancy,
     # those not on it that a pair already sampled will continue, interpolated in time between
     # their latest position and that pair's endpoint (fixed behaviour, see composition.md).
-
-    # Experimental, undecided: continue a trajectory only from its latest position. Otherwise the best incoming pair may
-    # start from an earlier position (14 % of observations in 1-8 Mar 2020, mostly where the
-    # latest position is on a scene < 1 h before the target, a pair never planned), which makes
-    # trees that the publisher reduces to one chain.
-    continue_from_latest_only: bool = False
+    # A trajectory continues from its latest observation, or past a dead end from an earlier
+    # one, so it is one path in time (fixed behaviour, see composition.md).
 
     def __post_init__(self) -> None:
         if self.new_point_exclusion_radius_m <= 0:
@@ -496,6 +492,9 @@ _REMOVED_SETTINGS = {
         "merge_maximum_younger_age_hours": None,
         "seed_live_window_hours": None,
         "seed_lookahead": True,
+        # Continuing from any earlier observation made trajectories trees (Dec 2026): each
+        # trajectory is now one path in time.
+        "continue_from_latest_only": True,
     },
 }
 # Renamed settings: old name -> current name.

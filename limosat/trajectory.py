@@ -283,9 +283,10 @@ def compose_batches(
 ) -> Iterator[TrajectoryBatch]:
     """Yield deterministic points and direct extensions for each image.
 
-    At each image a trajectory continues from its most recent position through the best
-    supported incoming primary pair field. Gaps are not stored: a trajectory simply has
-    no row on an image that a pair from its last position reaches without supporting it.
+    At each image a trajectory continues from its latest observation (past a dead end, from an
+    earlier one, dropping the later ones), so it is one path in time. Gaps are not stored: a
+    trajectory simply has no row on an image that a pair from its latest observation reaches
+    without supporting it.
 
     Pair fields are not held here. Once an image is complete (continuations and
     new seeds), each pair leaving it is handed to ``submit(pair_id, identities, queries,
@@ -322,10 +323,9 @@ def compose_batches(
     positions: list[dict[str, np.ndarray]] = [dict() for _ in ordered_images]
     pending: dict[str, object] = {}
     identities: set[str] = set()
-    latest_only = trajectory_config.continue_from_latest_only
-    # The image of each trajectory's latest position (predicted occupancy, latest-only continuation).
+    # The image of each trajectory's latest position.
     latest_step: dict[str, int] = {}
-    # The image each trajectory's latest observation was reached from (latest-only continuation).
+    # The image each trajectory's latest observation was reached from.
     latest_source: dict[str, int] = {}
     # Pairs leaving finished images, until their target: source step, target step, the
     # identities and positions they were sampled at, and (once read) the supported ones.
@@ -334,17 +334,17 @@ def compose_batches(
     held: deque[tuple[int, list, list]] = deque()
     # Trajectories whose observation on a held image was replaced: step -> identities.
     dropped: dict[int, set[str]] = {}
-    # The images each trajectory is observed on, within hold_seconds (latest-only continuation).
+    # The images each trajectory is observed on, within hold_seconds.
     observed_steps: dict[str, list[int]] = {}
     last_use: dict[int, int] = {}
     longest = 0.0
     for source, target, _spec in indexed:
         last_use[source] = max(last_use.get(source, target), target)
         longest = max(longest, (ordered_images[target].time_utc - ordered_images[source].time_utc).total_seconds())
-    # Rows are held until no later observation can replace them: an hour, or with latest-only
-    # continuation the longest pair (a trajectory may go back to an earlier observation).
+    # Rows are held until no later observation can replace them: for the longest pair (past a dead
+    # end a trajectory goes back to an earlier observation).
     image_seconds = np.array([image.time_utc.timestamp() for image in ordered_images])
-    hold_seconds = max(_SAME_VISIT_SECONDS, longest) if latest_only else _SAME_VISIT_SECONDS
+    hold_seconds = max(_SAME_VISIT_SECONDS, longest)
 
     # Target validity reads the target scene's rasters: build it ahead on threads.
     validity_pool = ThreadPoolExecutor(4) if target_validity_factory is not None else None
@@ -365,15 +365,15 @@ def compose_batches(
                  edges.get(spec.pair_id) if edges else None)
                 for source_step, _target_step, spec in incoming_by_target.get(step, ())
             ]
-            if latest_only:
-                dead_end = _DeadEnds(outgoing_by_source, outgoing_samples, latest_step, step)
-                samples = [
-                    (source_step, source_time,
-                     _latest_only(values, source_step, latest_step, latest_source, observed_steps, dead_end,
-                                  image_seconds, image_seconds[step]),
-                     edge)
-                    for source_step, source_time, values, edge in samples
-                ]
+            # One path per trajectory: continue from the latest observation (or replace it).
+            dead_end = _DeadEnds(outgoing_by_source, outgoing_samples, latest_step, step)
+            samples = [
+                (source_step, source_time,
+                 _latest_only(values, source_step, latest_step, latest_source, observed_steps, dead_end,
+                              image_seconds, image_seconds[step]),
+                 edge)
+                for source_step, source_time, values, edge in samples
+            ]
             ahead = validity_ahead.pop(step, None)
             if target_validity_factory is not None and any(values.identities for _s, _t, values, _e in samples):
                 target_validity = ahead.result() if ahead is not None else target_validity_factory(image)
@@ -386,7 +386,7 @@ def compose_batches(
             for identity in sorted(chosen):
                 continuation = chosen[identity]
                 earlier = latest_step.get(identity)
-                if latest_only and earlier is not None and earlier != continuation.source_step:
+                if earlier is not None and earlier != continuation.source_step:
                     # The trajectory continues from an earlier observation: its observations after
                     # that one (a visit under an hour ago, or a dead end) are replaced.
                     steps = observed_steps[identity]
@@ -399,8 +399,7 @@ def compose_batches(
                 positions[step][identity] = xy
                 latest_step[identity] = step
                 latest_source[identity] = continuation.source_step
-                if latest_only:
-                    _observed(observed_steps, identity, step, ordered_images, hold_seconds)
+                _observed(observed_steps, identity, step, ordered_images, hold_seconds)
                 points.append(
                     _point(
                         identity,
@@ -458,8 +457,7 @@ def compose_batches(
                 identities.add(identity)
                 positions[step][identity] = xy
                 latest_step[identity] = step
-                if latest_only:
-                    _observed(observed_steps, identity, step, ordered_images, hold_seconds)
+                _observed(observed_steps, identity, step, ordered_images, hold_seconds)
                 points.append(
                     _point(identity, image, "created", "seed_grid", xy, None)
                 )
