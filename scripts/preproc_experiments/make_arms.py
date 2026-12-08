@@ -163,6 +163,8 @@ def process(task):
         if "hvden_ia" in arms:
             hvden = pp._downsample_mean_2x2(pp.apply_hv_thermal_denoising(hv_full, frame, mode="auto"))
         hvtex = None
+        steps = {"read_calibrate_s": time.time() - start}
+        t_step = time.time()
         if {"vae_hvtex", "hvtex_ia", "hhhv_snr"} & set(arms):
             Sentinel1Image = pp._load_s1denoise_class()
             _patch_s1denoise_scalloping()
@@ -176,6 +178,7 @@ def process(task):
             hvtex = pp._downsample_mean_2x2(np.asarray(full, dtype=np.float32))
             del image, full
         del hv_full
+        steps["hv_denoise_s"] = time.time() - t_step
         runtime_wm = wm  # production exports the dilated MOD44W watermask as band 2
         try:
             n.resize(0.5)
@@ -190,6 +193,7 @@ def process(task):
         clahe = pp.cv2.createCLAHE(clipLimit=VAE_RECIPE["clahe_clip"], tileGridSize=(VAE_RECIPE["grid"],) * 2)
         images, extra = {}, {}
         for arm in arms:
+            t_arm = time.time()
             if arm in ("vae", "vae_hvtex"):
                 images[arm] = pp.infer_scene_uint8(
                     sar_hh=hh, sar_hv=hv if arm == "vae" else hvtex, ia=ia, wm=wm, vae=model,
@@ -219,6 +223,7 @@ def process(task):
                     g = ndi.gaussian_gradient_magnitude(filled.astype(np.float32), GRAD_SIGMA_PX)
                     g = np.where(ok, np.sqrt(np.clip(g / GRAD_FULL_DB_PER_PX, 0.0, 1.0)), np.nan)
                     images[arm] = _db_uint8(g, 0.0, 1.0, None)
+                    steps[f"arm_{arm}_s"] = time.time() - t_arm
                     continue
                 elif arm == "hhhv_snr":
                     hh_ia_db = hh_db - hh_slope * (ia - IA_REFERENCE_DEG)
@@ -231,14 +236,18 @@ def process(task):
                     fused = np.where(np.isfinite(hh_ia_db), (1 - w) * a_ + w * np.nan_to_num(b_, nan=0.0), np.nan)
                     images[arm] = _db_uint8(fused, 0.0, 1.0, clahe)
                     extra["hv_weight_mean"] = float(np.nanmean(np.where(valid, w, np.nan)))
+                    steps[f"arm_{arm}_s"] = time.time() - t_arm
                     continue
                 else:  # hv
                     db = _db(hv)
                 images[arm] = _db_uint8(db, *_state["db_range"][arm], None if arm.endswith("noclahe") else clahe)
+            steps[f"arm_{arm}_s"] = time.time() - t_arm
+        t_step = time.time()
         for arm, image in images.items():
             outputs[arm].parent.mkdir(parents=True, exist_ok=True)
             pp.export_scene_uint8(n=n, fused_uint8=image, wm=runtime_wm, ofile=str(outputs[arm]), export_mask_band=True)
-        stats = {"scene": scene, "frame": frame, "seconds": time.time() - start, "ia_slopes_db_per_deg": slopes, **extra,
+        steps["export_all_s"] = time.time() - t_step
+        stats = {"scene": scene, "frame": frame, "seconds": time.time() - start, "steps": steps, "ia_slopes_db_per_deg": slopes, **extra,
                  "db_percentiles": {"p": [0.5, 1, 5, 50, 95, 99, 99.5], "hh": _percentiles(hh, valid),
                                     "hv": _percentiles(hv, valid),
                                     "hvden": _percentiles(hvden, valid) if hvden is not None else [],
