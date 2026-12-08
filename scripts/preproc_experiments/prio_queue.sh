@@ -5,10 +5,12 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 source "$here/env_vega.sh"
-summer_arms="vae vae_hvtex hh hh_ia hh_ia_noclahe hh_ia_lee hvtex_ia hhhv_snr hh_ia_ml"
+tier_a="vae hh_ia hh_ia_ml hhhv_snr vae_hvtex"          # summer quick look first, all three AOIs
+tier_b="hh hh_ia_noclahe hh_ia_lee hvtex_ia"
 winter_arms="vae vae_hvtex hh hh_ia hh_ia_noclahe hh_ia_lee hvtex_ia"
+summer_aois="R2-north-greenland-pack P1-fram P4-nansen-barents"
 jobs=()
-for aoi in R2-north-greenland-pack P1-fram P4-nansen-barents; do for arm in $summer_arms; do jobs+=("aug $aoi $arm"); done; done
+for tier in "$tier_a" "$tier_b"; do for aoi in $summer_aois; do for arm in $tier; do jobs+=("aug $aoi $arm"); done; done; done
 for aoi in R2-north-greenland-pack P4-nansen-barents P1-fram P3-beaufort-pack R1-pacific-pack P2-beaufort-shear; do
   for arm in $winter_arms; do jobs+=("jan $aoi $arm"); done; done
 streamed() {
@@ -21,6 +23,8 @@ while true; do
     read -r window aoi arm <<< "$job"
     grep -q compose "$EXP/runs/$window-$aoi-$arm/logs/timing.txt" 2>/dev/null && continue
     left=$((left + 1))
+    # started by another queue in the last 40 min and not finished: leave it alone
+    [[ -n $(find "$EXP/runs/$window-$aoi-$arm/logs/start.txt" -mmin -40 2>/dev/null) ]] && continue
     if streamed "$window" "$aoi"; then next=$job; break; fi
   done
   [[ $left -eq 0 ]] && break
