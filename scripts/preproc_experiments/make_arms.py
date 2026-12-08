@@ -93,6 +93,24 @@ def _db_uint8(db: np.ndarray, lo: float, hi: float, clahe=None) -> np.ndarray:
     return image if clahe is None else clahe.apply(image)
 
 
+def _patch_s1denoise_scalloping():
+    """s1denoise fits a k=1 spline to each noise-azimuth block; a block with a single line (seen in short end-of-slice
+    frames) makes scipy fail (m>k). Use a constant for such blocks; every other block is fitted exactly as before."""
+    import s1denoise.sentinel1image as s1i
+    if getattr(s1i, "_preproc_patched", False):
+        return
+    from scipy.interpolate import InterpolatedUnivariateSpline as spline
+
+    def safe(x, y, k=1, **kwargs):
+        if np.size(x) > k:
+            return spline(x, y, k=k, **kwargs)
+        value = float(np.asarray(y, dtype=float).ravel()[0])
+        return lambda q: np.full(np.shape(q), value)
+
+    s1i.InterpolatedUnivariateSpline = safe
+    s1i._preproc_patched = True
+
+
 def _lee(linear: np.ndarray, size: int = 5, enl: float = 10.0) -> np.ndarray:
     from scipy import ndimage as ndi
     x = np.where(np.isfinite(linear), linear, 0.0).astype(np.float32)
@@ -139,6 +157,7 @@ def process(task):
         hvtex = None
         if {"vae_hvtex", "hvtex_ia"} & set(arms):
             Sentinel1Image = pp._load_s1denoise_class()
+            _patch_s1denoise_scalloping()
             image = Sentinel1Image(frame)
             try:
                 full = image.remove_texture_noise("HV", algorithm="NERSC")
