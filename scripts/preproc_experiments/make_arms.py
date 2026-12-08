@@ -4,11 +4,18 @@ Every arm shares the production chain except the signal in band 1: calibrated si
 2x2 mean to 80 m, the same GCP geometry (n.resize(0.5)), the same band-2 mask, uint8, then CLAHE 2.0 / 64 px
 (the production post-VAE step). Arms:
   vae       production recipe (calibrated_local_ref_global_fixed: VAE mu[:,0], fixed range, CLAHE 2.0)
-  vae_hvden the same VAE fed with thermally denoised HV (s1denoise, ESA annotation noise for IPF >= 2.9)
-  hh        10 log10 sigma0_HH, fixed dB range
-  hv        10 log10 sigma0_HV as delivered (noise floor included), fixed dB range
-  hvden     10 log10 denoised sigma0_HV, fixed dB range
-  hh_lee    as hh after a 5x5 Lee speckle filter (linear sigma0, ENL 10 after the 2x2 mean): summer HH has low contrast
+  vae_hvtex the same VAE fed with HV after thermal + texture-noise removal (hvtex below)
+  hh        10 log10 sigma0_HH, fixed dB range (no incidence-angle correction: the control for hh_ia)
+  hh_ia     HH dB corrected to 35 deg incidence with the scene's own fitted slope (smoke test: -0.30 dB/deg in
+            January pack, -0.16 in August; -0.22 if the fit fails)
+  hh_ia_noclahe  hh_ia with the fixed dB stretch only, no CLAHE: CLAHE (5 km tiles) already flattens most of the
+            across-swath gradient, so this is where the incidence correction itself carries the normalisation
+  hh_ia_lee hh_ia after a 5x5 Lee speckle filter (linear sigma0, ENL 10 after the 2x2 mean): summer HH has low SNR
+  hvden_ia  ESA-denoised HV dB corrected to 35 deg with the scene's fitted slope (fit: median dB per 1-deg bin,
+            count-weighted line). Optional: keeps a sub-swath step in summer that hvtex_ia removes
+  hvtex_ia  HV after s1denoise thermal + texture-noise removal (NERSC coefficients, Park et al. 2019 "Method2":
+            SNR-weighted smoothing that suppresses the residual sub-swath noise texture), IA-corrected as hvden_ia
+  hv        raw HV dB (noise floor included); diagnostic only, not in the default arms
 The VAE functions are imported from arktalas_vae/preprocess.py (ARKTALAS_VAE_REPO), so the vae arm is the production
 code path; step 0 checks it reproduces the staged production scenes. A stats JSON per frame records dB percentiles
 (used once to fix the dB ranges for all scenes and both seasons).
@@ -28,7 +35,10 @@ from pathlib import Path
 
 import numpy as np
 
-ARMS = ("vae", "vae_hvden", "hh", "hv", "hvden", "hh_lee")
+ARMS = ("vae", "vae_hvtex", "hh", "hh_ia", "hh_ia_noclahe", "hh_ia_lee", "hvtex_ia")
+OPTIONAL_ARMS = ("hv", "hvden_ia")
+IA_REFERENCE_DEG = 35.0
+HH_SLOPE_DB_PER_DEG = -0.22
 # Production recipe (arktalas-deployment configs/preprocess_recipe_calibrated_local_ref_global_fixed.env).
 VAE_RECIPE = dict(weights="weights/calibrated_local_ref_global_fixed_best.pth",
                   norm="data/calibrated_local_ref_global_fixed_norm_64.npz", grid=64, layers=2, hidden=24,
@@ -36,7 +46,8 @@ VAE_RECIPE = dict(weights="weights/calibrated_local_ref_global_fixed_best.pth",
 # dB ranges for the single-polarisation arms, one range per arm for every scene (pairs stay comparable in time).
 # From the 0.5-99.5 % dB percentiles of three smoke-test frames (Jan pack, Aug pack, Aug Fram), with margin;
 # step 0 re-checks them on the pooled stats of all case frames before the arms are made.
-DB_RANGE = {"hh": (-33.0, -5.0), "hv": (-35.0, -16.0), "hvden": (-46.0, -16.0), "hh_lee": (-33.0, -5.0)}
+DB_RANGE = {"hh": (-33.0, -5.0), "hh_ia": (-33.0, -5.0), "hh_ia_noclahe": (-33.0, -5.0), "hh_ia_lee": (-33.0, -5.0), "hv": (-35.0, -16.0),
+            "hvden_ia": (-46.0, -16.0), "hvtex_ia": (-40.0, -16.0)}
 
 _state = {}
 
@@ -54,12 +65,32 @@ def _init(repo: str, db_range: dict):
     _state.update(pp=pp, model=model, xmean=xmean, xstd=xstd, db_range=db_range)
 
 
-def _db_uint8(linear: np.ndarray, lo: float, hi: float, clahe) -> np.ndarray:
+def _db(linear: np.ndarray) -> np.ndarray:
     with np.errstate(divide="ignore", invalid="ignore"):
-        db = 10.0 * np.log10(np.where(linear > 0, linear, np.nan))
+        return 10.0 * np.log10(np.where(linear > 0, linear, np.nan))
+
+
+def _fit_ia_slope(db: np.ndarray, ia: np.ndarray, valid: np.ndarray) -> float:
+    """Robust dB-vs-incidence slope of one scene: median dB per 1-deg bin, count-weighted least squares."""
+    ok = valid & np.isfinite(db) & np.isfinite(ia)
+    d, a = db[ok][::7], ia[ok][::7]
+    if d.size < 10_000:
+        return float("nan")
+    bins = np.floor(a).astype(int)
+    centres, medians, counts = [], [], []
+    for b in np.unique(bins):
+        sel = bins == b
+        if sel.sum() >= 500:
+            centres.append(b + 0.5); medians.append(np.median(d[sel])); counts.append(sel.sum())
+    if len(centres) < 5:
+        return float("nan")
+    return float(np.polyfit(centres, medians, 1, w=np.sqrt(counts))[0])
+
+
+def _db_uint8(db: np.ndarray, lo: float, hi: float, clahe=None) -> np.ndarray:
     scaled = np.where(np.isfinite(db), (db - lo) * 255.0 / (hi - lo), 0.0)
     image = np.clip(scaled, 0, 255).astype(np.uint8)
-    return clahe.apply(image)
+    return image if clahe is None else clahe.apply(image)
 
 
 def _lee(linear: np.ndarray, size: int = 5, enl: float = 10.0) -> np.ndarray:
@@ -103,34 +134,65 @@ def process(task):
         hh, hv = pp._downsample_mean_2x2(hh_full), pp._downsample_mean_2x2(hv_full)
         del hh_full
         hvden = None
-        if {"vae_hvden", "hvden"} & set(arms):
+        if "hvden_ia" in arms:
             hvden = pp._downsample_mean_2x2(pp.apply_hv_thermal_denoising(hv_full, frame, mode="auto"))
+        hvtex = None
+        if {"vae_hvtex", "hvtex_ia"} & set(arms):
+            Sentinel1Image = pp._load_s1denoise_class()
+            image = Sentinel1Image(frame)
+            try:
+                full = image.remove_texture_noise("HV", algorithm="NERSC")
+                _state["hvtex_algorithm"] = "NERSC"
+            except Exception:  # no NERSC coefficients for this IPF: ESA noise vectors
+                full = image.remove_texture_noise("HV", algorithm="ESA")
+                _state["hvtex_algorithm"] = "ESA"
+            hvtex = pp._downsample_mean_2x2(np.asarray(full, dtype=np.float32))
+            del image, full
         del hv_full
         runtime_wm = wm  # production exports the dilated MOD44W watermask as band 2
         try:
             n.resize(0.5)
         except Exception:
             pass
+        valid = wm < 2
+        hh_db = _db(hh)
+        slopes = {"hh_fitted": _fit_ia_slope(hh_db, ia, valid),
+                  "hvden_fitted": _fit_ia_slope(_db(hvden), ia, valid) if hvden is not None else float("nan"),
+                  "hvtex_fitted": _fit_ia_slope(_db(hvtex), ia, valid) if hvtex is not None else float("nan")}
+        hh_slope = slopes["hh_fitted"] if np.isfinite(slopes["hh_fitted"]) else HH_SLOPE_DB_PER_DEG
         clahe = pp.cv2.createCLAHE(clipLimit=VAE_RECIPE["clahe_clip"], tileGridSize=(VAE_RECIPE["grid"],) * 2)
         images = {}
         for arm in arms:
-            if arm in ("vae", "vae_hvden"):
+            if arm in ("vae", "vae_hvtex"):
                 images[arm] = pp.infer_scene_uint8(
-                    sar_hh=hh, sar_hv=hv if arm == "vae" else hvden, ia=ia, wm=wm, vae=model,
+                    sar_hh=hh, sar_hv=hv if arm == "vae" else hvtex, ia=ia, wm=wm, vae=model,
                     xmean=_state["xmean"], xstd=_state["xstd"], export_scaling_mode="fixed_range",
                     fixed_export_lo=VAE_RECIPE["lo"], fixed_export_hi=VAE_RECIPE["hi"], post_vae_clahe=True,
                     clahe_clip_limit=VAE_RECIPE["clahe_clip"], clahe_grid_size=VAE_RECIPE["grid"])
             else:
-                linear = _lee(hh) if arm == "hh_lee" else {"hh": hh, "hv": hv, "hvden": hvden}[arm]
-                images[arm] = _db_uint8(linear, *_state["db_range"][arm], clahe)
+                if arm == "hh":
+                    db = hh_db
+                elif arm in ("hh_ia", "hh_ia_noclahe"):
+                    db = hh_db - hh_slope * (ia - IA_REFERENCE_DEG)
+                elif arm == "hh_ia_lee":
+                    db = _db(_lee(hh)) - hh_slope * (ia - IA_REFERENCE_DEG)
+                elif arm == "hvden_ia":
+                    slope = slopes["hvden_fitted"] if np.isfinite(slopes["hvden_fitted"]) else 0.0
+                    db = _db(hvden) - slope * (ia - IA_REFERENCE_DEG)
+                elif arm == "hvtex_ia":
+                    slope = slopes["hvtex_fitted"] if np.isfinite(slopes["hvtex_fitted"]) else 0.0
+                    db = _db(hvtex) - slope * (ia - IA_REFERENCE_DEG)
+                else:  # hv
+                    db = _db(hv)
+                images[arm] = _db_uint8(db, *_state["db_range"][arm], None if arm.endswith("noclahe") else clahe)
         for arm, image in images.items():
             outputs[arm].parent.mkdir(parents=True, exist_ok=True)
             pp.export_scene_uint8(n=n, fused_uint8=image, wm=runtime_wm, ofile=str(outputs[arm]), export_mask_band=True)
-        valid = wm < 2
-        stats = {"scene": scene, "frame": frame, "seconds": time.time() - start,
+        stats = {"scene": scene, "frame": frame, "seconds": time.time() - start, "ia_slopes_db_per_deg": slopes,
                  "db_percentiles": {"p": [0.5, 1, 5, 50, 95, 99, 99.5], "hh": _percentiles(hh, valid),
                                     "hv": _percentiles(hv, valid),
-                                    "hvden": _percentiles(hvden, valid) if hvden is not None else []}}
+                                    "hvden": _percentiles(hvden, valid) if hvden is not None else [],
+                                    "hvtex": _percentiles(hvtex, valid) if hvtex is not None else []}}
         (Path(out_root) / "stats").mkdir(parents=True, exist_ok=True)
         (Path(out_root) / "stats" / f"{scene}.json").write_text(json.dumps(stats))
         return scene, "ok", time.time() - start
@@ -152,7 +214,7 @@ def main():
     if len(frames) == 1 and frames[0].endswith(".txt"):
         frames = [line.strip() for line in Path(frames[0]).read_text().splitlines() if line.strip()]
     arms = tuple(a for a in args.arms.split(",") if a)
-    unknown = set(arms) - set(ARMS)
+    unknown = set(arms) - set(ARMS) - set(OPTIONAL_ARMS)
     if unknown:
         raise SystemExit(f"unknown arms {sorted(unknown)}")
     db_range = dict(DB_RANGE)
