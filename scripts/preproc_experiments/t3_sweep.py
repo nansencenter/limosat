@@ -97,6 +97,8 @@ def _settings():
     out["t7s_w07"] = dict(t7=0.7, a="hh_gauss1_tile160", b="hv_gauss1_tile160")
     out["t7max"] = dict(t7=0.5, mode="max", a="hh_D", b="fus_nogate_hv10")
     out["t7smax"] = dict(t7=0.5, mode="max", a="hh_gauss1_tile160", b="hv_gauss1_tile160")
+    out["adapter_init"] = dict(prerendered=True)   # train_adapter.py render: untrained 0.5/0.5 adapter
+    out["adapter_v1"] = dict(prerendered=True)     # trained adapter
     out["ref_hh_ia"] = dict(ref="hh_ia")
     out["ref_hhhv_snr"] = dict(ref="hhhv_snr")
     out["ref_vae"] = dict(ref="vae")              # current production input, same pairs and harness
@@ -192,6 +194,8 @@ def render_pass(task):
     s = SETTINGS[setting]
     if out.exists():
         return
+    if s.get("prerendered"):
+        raise FileNotFoundError(f"{out} must be rendered first (train_adapter.py render)")
     out.parent.mkdir(parents=True, exist_ok=True)
     if "ref" in s:
         os.link(EXP / "passes" / WINDOW / aoi / s["ref"] / f"{pass_id}.tiff", out)
