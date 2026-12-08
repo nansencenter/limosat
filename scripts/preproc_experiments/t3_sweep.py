@@ -70,6 +70,13 @@ def _settings():
             out["fus_hv03"] = dict(d, hv_max=0.3)
             out["fus_hv07"] = dict(d, hv_max=0.7)
             out["fus_nogate"] = dict(d, snr_gate=False)
+            # T3b follow-up (8 Dec): fixed (ungated) HV weight won; map the weight and combine with sigma-1 smoothing.
+            out["fus_nogate_hv03"] = dict(d, snr_gate=False, hv_max=0.3)
+            out["fus_nogate_hv07"] = dict(d, snr_gate=False, hv_max=0.7)
+            out["fus_nogate_hv10"] = dict(d, snr_gate=False, hv_max=1.0)
+            out["fus_nogate_gauss1"] = dict(d, snr_gate=False, smooth=("gauss", 1))
+            out["fus_nogate_hv07_gauss1"] = dict(d, snr_gate=False, hv_max=0.7, smooth=("gauss", 1))
+            out["fus_nogate_gauss1_tile160"] = dict(d, snr_gate=False, smooth=("gauss", 1), clahe=(2.0, 160))
     out["ref_hh_ia"] = dict(ref="hh_ia")
     out["ref_hhhv_snr"] = dict(ref="hhhv_snr")
     return out
