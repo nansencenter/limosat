@@ -84,11 +84,23 @@ def compose_primary(
             return _Done(_sample_pair(pair, identities, queries))
         return executor.submit(_sample_pair, pair, identities, queries)
 
+    # Seed candidates are the nodes of each pair's re-estimated field, needed when its source image
+    # is composed. Re-estimating reads and checks the product, so the workers do it ahead, in the
+    # order the sources come.
+    node_order = [item.pair.pair_id for item in sorted(primary, key=lambda item: (item.pair.source.time_utc,
+                                                                                   item.pair.pair_id))]
+    node_rank = {pair_id: rank for rank, pair_id in enumerate(node_order)}
+    node_futures: dict[str, object] = {}
+    node_ahead = [0]
+
     def nodes(pair_id):
-        # The nodes of the re-estimated field (reads the matches too).
-        result = products.load(by_pair_id[pair_id].pair).result
-        field = refield(result.field, result.matches, config.field)
-        return field.source_xy_m[field.available]
+        if executor is None:
+            return _pair_nodes(by_pair_id[pair_id].pair)
+        until = min(len(node_order), node_rank[pair_id] + 1 + _NODES_AHEAD_PER_WORKER * workers)
+        for ahead in node_order[node_ahead[0]:until]:
+            node_futures[ahead] = executor.submit(_pair_nodes, by_pair_id[ahead].pair)
+        node_ahead[0] = max(node_ahead[0], until)
+        return node_futures.pop(pair_id).result()
 
     point_schema = _point_schema(pa, config)
     extension_schema = _extension_schema(pa, config, qc)
@@ -277,6 +289,20 @@ def _sample_pair(pair, identities, queries):
     samples = sample_edge(edge, identities, queries, config.field)
     return replace(samples, product=(product.sha256, product.content_sha256,
                                      product.producer_implementation_sha256))
+
+
+# How many pairs per worker to re-estimate ahead for seed candidates.
+_NODES_AHEAD_PER_WORKER = 2
+
+
+def _pair_nodes(pair):
+    """The available nodes of a pair's re-estimated field (seed candidates)."""
+    config = _COMPOSE["config"]
+    product = _COMPOSE["products"].load(pair)
+    if product is None:
+        raise RuntimeError(f"primary pair product is missing: {pair.pair_id}")
+    field = refield(product.result.field, product.result.matches, config.field)
+    return field.source_xy_m[field.available]
 
 
 def _recording(submit, digests):

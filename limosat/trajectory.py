@@ -621,23 +621,20 @@ class _DeadEnds:
 
     def __init__(self, outgoing_by_source, outgoing_samples, latest_step, step):
         self.outgoing_by_source, self.outgoing_samples = outgoing_by_source, outgoing_samples
-        self.latest_step, self.step, self.known = latest_step, step, {}
+        self.latest_step, self.step, self.continued = latest_step, step, {}
 
     def __call__(self, identity: str) -> bool:
-        if identity not in self.known:
-            latest = self.latest_step[identity]
-            later = False
+        latest = self.latest_step[identity]
+        continued = self.continued.get(latest)
+        if continued is None:
+            # Everything a pair from that image to a later one supports.
+            continued = set()
             for _source, target, spec in self.outgoing_by_source.get(latest, ()):
                 entry = self.outgoing_samples.get(spec.pair_id)
-                if target <= self.step or entry is None:
-                    continue
-                ids = _resolved(entry)[0]
-                k = np.searchsorted(ids, identity)
-                if k < len(ids) and ids[k] == identity:
-                    later = True
-                    break
-            self.known[identity] = not later
-        return self.known[identity]
+                if target > self.step and entry is not None:
+                    continued.update(_resolved(entry)[0].tolist())
+            self.continued[latest] = continued
+        return identity not in continued
 
 
 def _observed(observed_steps, identity, step, ordered_images, hold_seconds) -> None:
