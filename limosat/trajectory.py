@@ -332,6 +332,8 @@ def compose_batches(
     outgoing_samples: dict[str, list] = {}
     # Finished images whose rows are not yielded yet: (step, points, extensions).
     held: deque[tuple[int, list, list]] = deque()
+    # Trajectories whose observation on a held image was replaced: step -> identities.
+    dropped: dict[int, set[str]] = {}
     # The images each trajectory is observed on, within hold_seconds (latest-only continuation).
     observed_steps: dict[str, list[int]] = {}
     last_use: dict[int, int] = {}
@@ -341,6 +343,7 @@ def compose_batches(
         longest = max(longest, (ordered_images[target].time_utc - ordered_images[source].time_utc).total_seconds())
     # Rows are held until no later observation can replace them: an hour, or with latest-only
     # continuation the longest pair (a trajectory may go back to an earlier observation).
+    image_seconds = np.array([image.time_utc.timestamp() for image in ordered_images])
     hold_seconds = max(_SAME_VISIT_SECONDS, longest) if latest_only else _SAME_VISIT_SECONDS
 
     # Target validity reads the target scene's rasters: build it ahead on threads.
@@ -367,7 +370,7 @@ def compose_batches(
                 samples = [
                     (source_step, source_time,
                      _latest_only(values, source_step, latest_step, latest_source, observed_steps, dead_end,
-                                  ordered_images, image.time_utc),
+                                  image_seconds, image_seconds[step]),
                      edge)
                     for source_step, source_time, values, edge in samples
                 ]
@@ -388,7 +391,7 @@ def compose_batches(
                     # that one (a visit under an hour ago, or a dead end) are replaced.
                     steps = observed_steps[identity]
                     for later in [k for k in steps if k > continuation.source_step]:
-                        _withdraw(held, later, identity)
+                        _withdraw(held, dropped, later, identity)
                         positions[later].pop(identity, None)
                     observed_steps[identity] = [k for k in steps if k <= continuation.source_step]
                 source_xy = positions[continuation.source_step][identity]
@@ -474,7 +477,8 @@ def compose_batches(
         held.append((step, points, extensions))
         # Hold an image's rows until a later observation can no longer replace them.
         while held and (image.time_utc - ordered_images[held[0][0]].time_utc).total_seconds() > hold_seconds:
-            yield _batch(*held.popleft()[1:])
+            held_step, held_points, held_extensions = held.popleft()
+            yield _batch(held_points, held_extensions, dropped.pop(held_step, ()))
 
         for _source_step, _target_step, spec in incoming_by_target.get(step, ()):
             outgoing_samples.pop(spec.pair_id, None)
@@ -484,7 +488,8 @@ def compose_batches(
         if step not in last_use:
             positions[step].clear()
     while held:
-        yield _batch(*held.popleft()[1:])
+        held_step, held_points, held_extensions = held.popleft()
+        yield _batch(held_points, held_extensions, dropped.pop(held_step, ()))
     if validity_pool is not None:
         validity_pool.shutdown(wait=False, cancel_futures=True)
 
@@ -645,44 +650,45 @@ def _observed(observed_steps, identity, step, ordered_images, hold_seconds) -> N
 
 
 def _latest_only(values: PairSamples, source_step: int, latest_step: dict[str, int],
-                 latest_source: dict[str, int], observed_steps, dead_end, ordered_images, now) -> PairSamples:
+                 latest_source: dict[str, int], observed_steps, dead_end, image_seconds, now_seconds) -> PairSamples:
     """The samples that continue a trajectory from its latest observation or replace observations
-    after the pair's source: the latest observation is less than an hour before ``now`` and was
-    reached from the same source image, or it is a dead end (no pair continues it) and the source
-    is an earlier observation of the trajectory."""
+    after the pair's source: the latest observation is less than an hour before now and was reached
+    from the same source image, or it is a dead end (no pair continues it) and the source is an
+    earlier observation of the trajectory."""
     if not values.identities:
         return values
-
-    def usable(identity):
-        latest = latest_step.get(identity)
-        if latest is None or latest == source_step:
-            return latest == source_step
-        if latest_source.get(identity) == source_step and \
-                (now - ordered_images[latest].time_utc).total_seconds() < _SAME_VISIT_SECONDS:
-            return True
-        return source_step < latest and source_step in observed_steps.get(identity, ()) and dead_end(identity)
-
-    keep = np.array([usable(identity) for identity in values.identities])
+    ids = values.identities
+    latest = np.fromiter((latest_step.get(identity, -1) for identity in ids), dtype=np.int64, count=len(ids))
+    keep = latest == source_step
+    if not keep.all():
+        # Only trajectories seen after the pair's source can be replaced from it.
+        for k in np.flatnonzero(~keep & (latest > source_step)):
+            identity = ids[k]
+            if latest_source.get(identity) == source_step and \
+                    now_seconds - image_seconds[latest[k]] < _SAME_VISIT_SECONDS:
+                keep[k] = True
+            elif source_step in observed_steps.get(identity, ()) and dead_end(identity):
+                keep[k] = True
     if keep.all():
         return values
     return PairSamples(
-        values.pair_id, tuple(np.asarray(values.identities, dtype=object)[keep]),
+        values.pair_id, tuple(np.asarray(ids, dtype=object)[keep]),
         values.displacement_m[keep], values.selected_matches[keep], values.support_radius_m[keep],
         values.maximum_residual_m[keep], values.product,
     )
 
 
-def _withdraw(held, step: int, identity: str) -> None:
-    """Remove a trajectory's observation (and the extension ending there) from a held image."""
-    for held_step, points, extensions in held:
-        if held_step == step:
-            points[:] = [point for point in points if point.trajectory_id != identity]
-            extensions[:] = [extension for extension in extensions if extension.trajectory_id != identity]
-            return
-    raise RuntimeError(f"observation to replace was already written: {identity} on image {step}")
+def _withdraw(held, dropped, step: int, identity: str) -> None:
+    """Mark a trajectory's observation (and the extension ending there) on a held image as replaced."""
+    if not held or step < held[0][0]:
+        raise RuntimeError(f"observation to replace was already written: {identity} on image {step}")
+    dropped.setdefault(step, set()).add(identity)
 
 
-def _batch(points, extensions) -> "TrajectoryBatch":
+def _batch(points, extensions, dropped=()) -> "TrajectoryBatch":
+    if dropped:
+        points = [point for point in points if point.trajectory_id not in dropped]
+        extensions = [extension for extension in extensions if extension.trajectory_id not in dropped]
     return TrajectoryBatch(
         points=tuple(sorted(points, key=lambda point: point.trajectory_id)),
         extensions=tuple(sorted(extensions, key=lambda extension: (extension.trajectory_id, extension.pair_id))),
