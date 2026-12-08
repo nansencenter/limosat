@@ -107,7 +107,8 @@ def cmd_prep(a):
                     im, va = north_up_patch(path, centre, P, PX)
                     imgs.append(im.astype(np.uint8)); valids.append(va)
                 vs = valids[0][crow.astype(int).ravel(), ccol.astype(int).ravel()]
-                ti = np.clip(trow, 0, P - 1).astype(int); tj = np.clip(tcol, 0, P - 1).astype(int)
+                ti = np.clip(np.nan_to_num(trow), 0, P - 1).astype(int)
+                tj = np.clip(np.nan_to_num(tcol), 0, P - 1).astype(int)
                 vt = valids[2][ti, tj]
                 good &= vs & vt
                 if good.sum() < 50:
