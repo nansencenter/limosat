@@ -1,10 +1,90 @@
-{"windows": {"jan": ["2020-01-06", "2020-01-13"], "aug": ["2020-08-01", "2020-08-08"]},
- "note": "Centres in km, EPSG:3413; 400 km boxes. Chosen from production pair products (store 1cecfae0) for the same weeks: share of field nodes with an estimate, matches per pair, deformation proxy (casemap.png). Frames missing on Vega are fetched from ASF (fetch_missing.py) and deleted after preprocessing.",
+{
+ "windows": {
+  "jan": [
+   "2020-01-20",
+   "2020-01-27"
+  ],
+  "aug": [
+   "2020-08-01",
+   "2020-08-08"
+  ]
+ },
+ "note": "Centres in km, EPSG:3413; 400 km boxes. Chosen from production pair products (store 1cecfae0) for 6-12 Jan and 1-7 Aug 2020: share of field nodes with an estimate, matches per pair, deformation proxy (casemap.png). Frames missing on Vega are fetched from ASF (fetch_missing.py) and deleted after preprocessing. The winter window is 20-27 Jan 2020 because Vega holds every frame for all six AOIs then (6-13 Jan lacks 53). August: Vega holds only Atlantic-sector frames, so round 1 uses R2, P1 and P4 in August.",
  "aois": [
-  {"id": "P1-fram", "kind": "MIZ + coastal shear (East Greenland)", "centre_km": [700, -950], "size_km": 400, "windows": ["jan", "aug"]},
-  {"id": "P2-beaufort-shear", "kind": "shear zone (Beaufort / Banks Island)", "centre_km": [-1750, 0], "size_km": 400, "windows": ["jan", "aug"]},
-  {"id": "P3-beaufort-pack", "kind": "pack that is good in winter, poor in summer", "centre_km": [-1050, 100], "size_km": 400, "windows": ["jan", "aug"]},
-  {"id": "P4-nansen-barents", "kind": "MIZ + high deformation (winter), melt pack near the ice edge (summer)", "centre_km": [900, -100], "size_km": 400, "windows": ["jan", "aug"]},
-  {"id": "R1-pacific-pack", "kind": "reference", "centre_km": [-550, 400], "size_km": 400, "windows": ["jan", "aug"]},
-  {"id": "R2-north-greenland-pack", "kind": "reference", "centre_km": [0, -450], "size_km": 400, "windows": ["jan", "aug"]}
- ]}
+  {
+   "id": "P1-fram",
+   "kind": "MIZ + coastal shear (East Greenland)",
+   "centre_km": [
+    700,
+    -950
+   ],
+   "size_km": 400,
+   "windows": [
+    "jan",
+    "aug"
+   ]
+  },
+  {
+   "id": "P2-beaufort-shear",
+   "kind": "shear zone (Beaufort / Banks Island)",
+   "centre_km": [
+    -1750,
+    0
+   ],
+   "size_km": 400,
+   "windows": [
+    "jan"
+   ]
+  },
+  {
+   "id": "P3-beaufort-pack",
+   "kind": "pack that is good in winter, poor in summer",
+   "centre_km": [
+    -1050,
+    100
+   ],
+   "size_km": 400,
+   "windows": [
+    "jan"
+   ]
+  },
+  {
+   "id": "P4-nansen-barents",
+   "kind": "MIZ + high deformation (winter), melt pack near the ice edge (summer)",
+   "centre_km": [
+    900,
+    -100
+   ],
+   "size_km": 400,
+   "windows": [
+    "jan",
+    "aug"
+   ]
+  },
+  {
+   "id": "R1-pacific-pack",
+   "kind": "reference",
+   "centre_km": [
+    -550,
+    400
+   ],
+   "size_km": 400,
+   "windows": [
+    "jan"
+   ]
+  },
+  {
+   "id": "R2-north-greenland-pack",
+   "kind": "reference",
+   "centre_km": [
+    0,
+    -450
+   ],
+   "size_km": 400,
+   "windows": [
+    "jan",
+    "aug"
+   ]
+  }
+ ]
+}

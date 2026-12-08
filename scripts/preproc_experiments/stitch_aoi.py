@@ -113,32 +113,41 @@ def main():
         passes = {}
         for raw in lists[aoi["id"]]:
             scene = Path(raw).name.removesuffix(".zip").removesuffix(".SAFE")
-            path = frame_dir / f"{scene}.tiff"
-            if not path.exists():
-                print("missing", path, flush=True); continue
             m = ID.match(scene)
             start = f"{m.group(3)[:4]}-{m.group(3)[4:6]}-{m.group(3)[6:8]}T{m.group(3)[9:11]}:{m.group(3)[11:13]}:{m.group(3)[13:15]}Z"
-            passes.setdefault((m.group(1), m.group(5)), []).append((start, str(path), scene))
-        jobs, meta = [], {}
+            passes.setdefault((m.group(1), m.group(5)), []).append((start, str(frame_dir / f"{scene}.tiff"), scene))
+        # Streaming: a pass is stitched once, when all its frames exist; its catalogue feature is kept in a sidecar
+        # <pass>.json so frames can be deleted between batches and the catalogue rebuilt from every stitched pass.
+        pass_dir = EXP / "passes" / args.window / aoi["id"] / args.arm
+        jobs, meta, waiting = [], {}, 0
         for (platform, orbit), frames in sorted(passes.items()):
             frames.sort()
             m0, m1 = ID.match(frames[0][2]), ID.match(frames[-1][2])
             pid = f"{platform}_{m0.group(2)}_{m0.group(3)}_{m1.group(4)}_{orbit}_{m0.group(6)}_PASS{len(frames):02d}"
+            if (pass_dir / f"{pid}.json").exists():
+                continue
+            if not all(Path(p).exists() for _, p, _ in frames):
+                waiting += 1
+                continue
             meta[pid] = (frames, orbit)
-            out = EXP / "passes" / args.window / aoi["id"] / args.arm / f"{pid}.tiff"
-            jobs.append((pid, [(t, p) for t, p, _ in frames], bounds, out))
-        features = []
+            jobs.append((pid, [(t, p) for t, p, _ in frames], bounds, pass_dir / f"{pid}.tiff"))
         with ProcessPoolExecutor(args.workers) as pool:
             for pid, geometry, share, shape in pool.map(stitch, jobs):
-                if geometry is None or share < MIN_VALID_SHARE:
-                    continue
                 frames, orbit = meta[pid]
-                out = EXP / "passes" / args.window / aoi["id"] / args.arm / f"{pid}.tiff"
-                features.append({"type": "Feature", "id": pid, "geometry": geometry, "properties": {
-                    "image_id": pid, "scene_id": pid, "filename": out.name, "filepath": str(out),
-                    "orbit_num": int(orbit), "datetime": frames[0][0], "frames": [f[2] for f in frames]}})
+                out = pass_dir / f"{pid}.tiff"
+                feature = None
+                if geometry is not None and share >= MIN_VALID_SHARE:
+                    feature = {"type": "Feature", "id": pid, "geometry": geometry, "properties": {
+                        "image_id": pid, "scene_id": pid, "filename": out.name, "filepath": str(out),
+                        "orbit_num": int(orbit), "datetime": frames[0][0], "frames": [f[2] for f in frames]}}
+                elif out.exists():
+                    out.unlink()
+                pass_dir.mkdir(parents=True, exist_ok=True)
+                (pass_dir / f"{pid}.json").write_text(json.dumps({"feature": feature, "valid_share": share}))
+        features = [f for f in (json.loads(p.read_text())["feature"] for p in sorted(pass_dir.glob("*.json"))) if f]
         run = write_run(f"{args.window}-{aoi['id']}-{args.arm}", features)
-        print(aoi["id"], args.arm, len(jobs), "passes,", len(features), "kept ->", run, flush=True)
+        print(aoi["id"], args.arm, len(jobs), "passes stitched now,", waiting, "waiting for frames,",
+              len(features), "in catalogue ->", run, flush=True)
     if args.delete_frames:
         for path in frame_dir.glob("*.tiff"):
             path.unlink()
