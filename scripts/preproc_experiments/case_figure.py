@@ -13,7 +13,7 @@ import numpy as np
 import rasterio
 
 EXP = Path(os.environ.get("EXP", "/Home/seachu/eloftr-preproc-exp"))
-ARMS = ["vae", "vae_hvtex", "hh", "hh_ia", "hh_ia_noclahe", "hh_ia_lee", "hvtex_ia"]
+ARMS = os.environ.get("ARMS", "vae,vae_hvtex,hh,hh_ia,hh_ia_noclahe,hh_ia_lee,hvtex_ia,hhhv_snr,hh_ia_ml").split(",")
 
 
 def products(run):
@@ -30,7 +30,7 @@ def main():
     a = p.parse_args()
     arms = [arm for arm in ARMS if (EXP / "runs" / f"{a.window}-{a.aoi}-{arm}").exists()]
     prods = {arm: products(f"{a.window}-{a.aoi}-{arm}") for arm in arms}
-    common = set.intersection(*(set(v) for v in prods.values()))
+    common = set.intersection(*({k for k, (m, _) in v.items() if not m.get("compacted")} for v in prods.values()))
     if a.pair:
         pid = a.pair
     else:

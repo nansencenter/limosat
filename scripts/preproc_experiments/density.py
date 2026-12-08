@@ -15,7 +15,7 @@ import numpy as np
 from matplotlib.colors import LogNorm, TwoSlopeNorm
 
 EXP = Path(os.environ.get("EXP", "/Home/seachu/eloftr-preproc-exp"))
-ARMS = ["vae", "vae_hvtex", "hh", "hh_ia", "hh_ia_noclahe", "hh_ia_lee", "hvtex_ia"]
+ARMS = os.environ.get("ARMS", "vae,vae_hvtex,hh,hh_ia,hh_ia_noclahe,hh_ia_lee,hvtex_ia,hhhv_snr,hh_ia_ml").split(",")
 MIN_REF = 5
 
 
@@ -34,8 +34,12 @@ def main():
     for arm in arms:
         for m in (EXP / "runs" / f"{a.window}-{a.aoi}-{arm}" / "work/pair-products/primary").glob("*.json"):
             pid = json.loads(m.read_text())["pair_id"]
-            xy = np.load(m.with_suffix(".npz"))["match_source_xy_m"]
-            counts.setdefault(pid, {})[arm] = np.histogram2d(xy[:, 0], xy[:, 1], [edges_x, edges_y])[0].T
+            z = np.load(m.with_suffix(".npz"))
+            if "match_cells" in z.files and a.cell_km == 5.0:      # compacted run (compact_run.py)
+                counts.setdefault(pid, {})[arm] = z["match_cells"].astype(float)
+            else:
+                xy = z["match_source_xy_m"]
+                counts.setdefault(pid, {})[arm] = np.histogram2d(xy[:, 0], xy[:, 1], [edges_x, edges_y])[0].T
     pairs = [k for k, v in counts.items() if len(v) == len(arms)]
     thin = {arm: 0 for arm in arms}; empty = {arm: 0 for arm in arms}; cells = 0; per_pair_thin = {}
     for pid in pairs:
