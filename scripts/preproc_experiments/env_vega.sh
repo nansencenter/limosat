@@ -13,3 +13,7 @@ export ARKTALAS_VAE_REPO=$EXP/vae         # production preprocess.py (b91ae1a5) 
 export LIMOSAT_PY=/Data/sat/seachu/envs/limosat-efficientloftr-rank5-20260904/bin/python
 export LIMOSAT_SRC=$EXP/limosat           # checkout of branch preproc-experiments
 export OMP_NUM_THREADS=2
+# Vega /tmp is a small (2 GB) shared volume: keep temporary files and caches in the experiment folder instead.
+export TMPDIR=$EXP/tmp
+export MPLCONFIGDIR=$EXP/tmp/mpl
+mkdir -p "$MPLCONFIGDIR"
