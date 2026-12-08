@@ -9,9 +9,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 import rasterio
 
-ARMS = ("vae", "vae_hvtex", "hh", "hh_ia", "hh_ia_noclahe", "hh_ia_lee", "hvtex_ia")
+ARMS = ("vae", "vae_hvtex", "hh", "hh_ia", "hh_ia_noclahe", "hh_ia_lee", "hvtex_ia", "hh_grad", "hhhv_snr", "hh_ia_ml")
 LABEL = {"vae": "VAE (production)", "vae_hvtex": "VAE, HV texture-denoised", "hh_ia_noclahe": "HH IA-corr., no CLAHE", "hh": "HH dB", "hh_ia": "HH dB, IA-corrected", "hh_ia_lee": "HH dB, IA-corr., Lee 5x5",
-         "hvden_ia": "HV ESA-denoised, IA-corr.", "hvtex_ia": "HV texture-denoised, IA-corr.", "hv": "HV raw"}
+         "hvden_ia": "HV ESA-denoised, IA-corr.", "hvtex_ia": "HV texture-denoised, IA-corr.", "hv": "HV raw",
+         "hh_grad": "HH-IA gradient magnitude", "hhhv_snr": "HH-IA + HV-tex, SNR-weighted", "hh_ia_ml": "HH-IA, 3x3 multilook"}
 
 
 def main(root, scene, out, row0=None, col0=None, size=600):

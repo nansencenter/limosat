@@ -36,7 +36,15 @@ from pathlib import Path
 import numpy as np
 
 ARMS = ("vae", "vae_hvtex", "hh", "hh_ia", "hh_ia_noclahe", "hh_ia_lee", "hvtex_ia")
-OPTIONAL_ARMS = ("hv", "hvden_ia")
+OPTIONAL_ARMS = ("hv", "hvden_ia", "hh_grad", "hhhv_snr", "hh_ia_ml")
+# Summer arms (8 Dec 2026). hh_grad: magnitude of the gradient of Lee-filtered, smoothed, IA-corrected HH dB, sqrt-scaled - edges of
+# floes and leads without absolute brightness, so a melt-freeze change of backscatter level or contrast sign between
+# the two dates does not change the image (dropped after the smoke test: speckle still dominates in melt).
+# hh_ia_ml: hh_ia after a 3x3 boxcar multilook of linear HH (~9x more looks, ~240 m detail) - less speckle at the
+# scale ELoFTR's 8-pixel coarse cells see. hhhv_snr: IA-corrected HH and texture-denoised HV blended per pixel by the
+# HV signal above an assumed EW noise floor (weight 0 at <= -28 dB, 0.5 at >= -22 dB, on 4-pixel-smoothed HV).
+GRAD_SIGMA_PX, GRAD_FULL_DB_PER_PX = 2.0, 1.5
+HV_FLOOR_DB, HV_RAMP_DB, HV_MAX_WEIGHT = -28.0, 6.0, 0.5
 IA_REFERENCE_DEG = 35.0
 HH_SLOPE_DB_PER_DEG = -0.22
 # Production recipe (arktalas-deployment configs/preprocess_recipe_calibrated_local_ref_global_fixed.env).
@@ -46,7 +54,7 @@ VAE_RECIPE = dict(weights="weights/calibrated_local_ref_global_fixed_best.pth",
 # dB ranges for the single-polarisation arms, one range per arm for every scene (pairs stay comparable in time).
 # From the 0.5-99.5 % dB percentiles of three smoke-test frames (Jan pack, Aug pack, Aug Fram), with margin;
 # step 0 re-checks them on the pooled stats of all case frames before the arms are made.
-DB_RANGE = {"hh": (-33.0, -5.0), "hh_ia": (-33.0, -5.0), "hh_ia_noclahe": (-33.0, -5.0), "hh_ia_lee": (-33.0, -5.0), "hv": (-35.0, -16.0),
+DB_RANGE = {"hh": (-33.0, -5.0), "hh_ia": (-33.0, -5.0), "hh_ia_noclahe": (-33.0, -5.0), "hh_ia_lee": (-33.0, -5.0), "hh_ia_ml": (-33.0, -5.0), "hv": (-35.0, -16.0),
             "hvden_ia": (-46.0, -16.0), "hvtex_ia": (-40.0, -16.0)}
 
 _state = {}
@@ -155,7 +163,7 @@ def process(task):
         if "hvden_ia" in arms:
             hvden = pp._downsample_mean_2x2(pp.apply_hv_thermal_denoising(hv_full, frame, mode="auto"))
         hvtex = None
-        if {"vae_hvtex", "hvtex_ia"} & set(arms):
+        if {"vae_hvtex", "hvtex_ia", "hhhv_snr"} & set(arms):
             Sentinel1Image = pp._load_s1denoise_class()
             _patch_s1denoise_scalloping()
             image = Sentinel1Image(frame)
@@ -180,7 +188,7 @@ def process(task):
                   "hvtex_fitted": _fit_ia_slope(_db(hvtex), ia, valid) if hvtex is not None else float("nan")}
         hh_slope = slopes["hh_fitted"] if np.isfinite(slopes["hh_fitted"]) else HH_SLOPE_DB_PER_DEG
         clahe = pp.cv2.createCLAHE(clipLimit=VAE_RECIPE["clahe_clip"], tileGridSize=(VAE_RECIPE["grid"],) * 2)
-        images = {}
+        images, extra = {}, {}
         for arm in arms:
             if arm in ("vae", "vae_hvtex"):
                 images[arm] = pp.infer_scene_uint8(
@@ -193,6 +201,9 @@ def process(task):
                     db = hh_db
                 elif arm in ("hh_ia", "hh_ia_noclahe"):
                     db = hh_db - hh_slope * (ia - IA_REFERENCE_DEG)
+                elif arm == "hh_ia_ml":
+                    db = _db(ndi.uniform_filter(np.nan_to_num(hh, nan=0.0), 3)) - hh_slope * (ia - IA_REFERENCE_DEG)
+                    db = np.where(np.isfinite(hh), db, np.nan)
                 elif arm == "hh_ia_lee":
                     db = _db(_lee(hh)) - hh_slope * (ia - IA_REFERENCE_DEG)
                 elif arm == "hvden_ia":
@@ -201,13 +212,33 @@ def process(task):
                 elif arm == "hvtex_ia":
                     slope = slopes["hvtex_fitted"] if np.isfinite(slopes["hvtex_fitted"]) else 0.0
                     db = _db(hvtex) - slope * (ia - IA_REFERENCE_DEG)
+                elif arm == "hh_grad":   # on Lee-filtered HH: unfiltered speckle turns into random edge loops
+                    hh_ia_db = _db(_lee(hh)) - hh_slope * (ia - IA_REFERENCE_DEG)
+                    ok = np.isfinite(hh_ia_db)
+                    filled = np.where(ok, hh_ia_db, np.nanmedian(hh_ia_db[valid & ok]) if (valid & ok).any() else 0.0)
+                    g = ndi.gaussian_gradient_magnitude(filled.astype(np.float32), GRAD_SIGMA_PX)
+                    g = np.where(ok, np.sqrt(np.clip(g / GRAD_FULL_DB_PER_PX, 0.0, 1.0)), np.nan)
+                    images[arm] = _db_uint8(g, 0.0, 1.0, None)
+                    continue
+                elif arm == "hhhv_snr":
+                    hh_ia_db = hh_db - hh_slope * (ia - IA_REFERENCE_DEG)
+                    slope = slopes["hvtex_fitted"] if np.isfinite(slopes["hvtex_fitted"]) else 0.0
+                    hv_db = _db(hvtex) - slope * (ia - IA_REFERENCE_DEG)
+                    lo_h, hi_h = DB_RANGE["hh_ia"]; lo_v, hi_v = DB_RANGE["hvtex_ia"]
+                    a_ = np.clip((hh_ia_db - lo_h) / (hi_h - lo_h), 0, 1); b_ = np.clip((hv_db - lo_v) / (hi_v - lo_v), 0, 1)
+                    hv_smooth = ndi.gaussian_filter(np.nan_to_num(hv_db, nan=HV_FLOOR_DB - HV_RAMP_DB).astype(np.float32), 4)
+                    w = HV_MAX_WEIGHT * np.clip((hv_smooth - HV_FLOOR_DB) / HV_RAMP_DB, 0, 1)
+                    fused = np.where(np.isfinite(hh_ia_db), (1 - w) * a_ + w * np.nan_to_num(b_, nan=0.0), np.nan)
+                    images[arm] = _db_uint8(fused, 0.0, 1.0, clahe)
+                    extra["hv_weight_mean"] = float(np.nanmean(np.where(valid, w, np.nan)))
+                    continue
                 else:  # hv
                     db = _db(hv)
                 images[arm] = _db_uint8(db, *_state["db_range"][arm], None if arm.endswith("noclahe") else clahe)
         for arm, image in images.items():
             outputs[arm].parent.mkdir(parents=True, exist_ok=True)
             pp.export_scene_uint8(n=n, fused_uint8=image, wm=runtime_wm, ofile=str(outputs[arm]), export_mask_band=True)
-        stats = {"scene": scene, "frame": frame, "seconds": time.time() - start, "ia_slopes_db_per_deg": slopes,
+        stats = {"scene": scene, "frame": frame, "seconds": time.time() - start, "ia_slopes_db_per_deg": slopes, **extra,
                  "db_percentiles": {"p": [0.5, 1, 5, 50, 95, 99, 99.5], "hh": _percentiles(hh, valid),
                                     "hv": _percentiles(hv, valid),
                                     "hvden": _percentiles(hvden, valid) if hvden is not None else [],
