@@ -26,11 +26,19 @@ from pathlib import Path
 import numpy as np
 
 EXP = Path(os.environ.get("EXP", "/Home/seachu/eloftr-preproc-exp"))
-T3 = EXP / "t3"
-WINDOW = "aug"
-AOIS = {"R2-north-greenland-pack": 7, "P1-fram": 7, "P4-nansen-barents": 6}
-SELECT_ARMS = ("vae", "hh_ia", "hh_ia_ml", "hhhv_snr", "vae_hvtex")
-CONFIG_RUN = "aug-R2-north-greenland-pack-hh_ia"
+# T3_WINDOW=jan runs the winter sweep (T3w) in $EXP/t3_jan with its own pairs and a reduced setting list.
+WINDOW = os.environ.get("T3_WINDOW", "aug")
+T3 = EXP / ("t3" if WINDOW == "aug" else f"t3_{WINDOW}")
+if WINDOW == "aug":
+    AOIS = {"R2-north-greenland-pack": 7, "P1-fram": 7, "P4-nansen-barents": 6}
+    SELECT_ARMS = ("vae", "hh_ia", "hh_ia_ml", "hhhv_snr", "vae_hvtex")
+else:
+    AOIS = {"R2-north-greenland-pack": 10, "P2-beaufort-shear": 10}
+    SELECT_ARMS = ("vae", "hh_ia")
+CONFIG_RUN = f"{WINDOW}-R2-north-greenland-pack-hh_ia"
+WINTER_SETTINGS = ("hh_D", "hh_gauss1", "hh_gauss1_tile160", "fus_D", "fus_nogate", "fus_nogate_hv03",
+                   "fus_nogate_hv07", "fus_nogate_gauss1_tile160", "fus_nogate_hv07_gauss1", "fus_nogate_hv10",
+                   "fus_nogate_hv03_gauss1", "ref_vae")
 HH_CODE, HV_CODE = (-33.0, -5.0), (-40.0, -16.0)
 HV_FLOOR_DB, HV_RAMP_DB = -28.0, 6.0
 CELL_KM = 5.0
@@ -77,10 +85,13 @@ def _settings():
             out["fus_nogate_gauss1"] = dict(d, snr_gate=False, smooth=("gauss", 1))
             out["fus_nogate_hv07_gauss1"] = dict(d, snr_gate=False, hv_max=0.7, smooth=("gauss", 1))
             out["fus_nogate_gauss1_tile160"] = dict(d, snr_gate=False, smooth=("gauss", 1), clahe=(2.0, 160))
+            out["fus_nogate_hv03_gauss1"] = dict(d, snr_gate=False, hv_max=0.3, smooth=("gauss", 1))
     out["ref_hh_ia"] = dict(ref="hh_ia")
     out["ref_hhhv_snr"] = dict(ref="hhhv_snr")
     out["ref_vae"] = dict(ref="vae")              # current production input, same pairs and harness
     out["ref_vae_hvtex"] = dict(ref="vae_hvtex")
+    if WINDOW != "aug":
+        out = {k: v for k, v in out.items() if k in WINTER_SETTINGS}
     return out
 
 

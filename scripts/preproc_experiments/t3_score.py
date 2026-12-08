@@ -17,7 +17,8 @@ from pathlib import Path
 import numpy as np
 
 EXP = Path(os.environ.get("EXP", "/Home/seachu/eloftr-preproc-exp"))
-T3 = EXP / "t3"
+WINDOW = os.environ.get("T3_WINDOW", "aug")
+T3 = EXP / ("t3" if WINDOW == "aug" else f"t3_{WINDOW}")
 FB_OK_M, NEAR_M, MIN_REF, BOOT = 500.0, 6000.0, 5, 2000
 
 
