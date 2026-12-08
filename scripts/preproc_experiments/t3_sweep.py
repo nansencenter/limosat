@@ -38,7 +38,8 @@ else:
 CONFIG_RUN = f"{WINDOW}-R2-north-greenland-pack-hh_ia"
 WINTER_SETTINGS = ("hh_D", "hh_gauss1", "hh_gauss1_tile160", "fus_D", "fus_nogate", "fus_nogate_hv03",
                    "fus_nogate_hv07", "fus_nogate_gauss1_tile160", "fus_nogate_hv07_gauss1", "fus_nogate_hv10",
-                   "fus_nogate_hv03_gauss1", "ref_vae")
+                   "fus_nogate_hv03_gauss1", "ref_vae", "hv_gauss1_tile160", "t7_w10", "t7_w07", "t7_w05", "t7_w03",
+                   "t7s_w05", "t7s_w07", "t7max", "t7smax")
 HH_CODE, HV_CODE = (-33.0, -5.0), (-40.0, -16.0)
 HV_FLOOR_DB, HV_RAMP_DB = -28.0, 6.0
 CELL_KM = 5.0
@@ -86,6 +87,16 @@ def _settings():
             out["fus_nogate_hv07_gauss1"] = dict(d, snr_gate=False, hv_max=0.7, smooth=("gauss", 1))
             out["fus_nogate_gauss1_tile160"] = dict(d, snr_gate=False, smooth=("gauss", 1), clahe=(2.0, 160))
             out["fus_nogate_hv03_gauss1"] = dict(d, snr_gate=False, hv_max=0.3, smooth=("gauss", 1))
+    # T7 (untrained score-level HH+HV fusion inside the matcher, t7_fused.py): channel a = HH render, b = HV render,
+    # coarse similarity = w * sim(a) + (1 - w) * sim(b); fine refinement on a.
+    out["hv_gauss1_tile160"] = dict(D, base="fus", stretch=("fixed", 0.0, 1.0), snr_gate=False, hv_max=1.0,
+                                    smooth=("gauss", 1), clahe=(2.0, 160))
+    for w in (1.0, 0.7, 0.5, 0.3):
+        out[f"t7_w{int(round(w * 10)):02d}"] = dict(t7=w, a="hh_D", b="fus_nogate_hv10")
+    out["t7s_w05"] = dict(t7=0.5, a="hh_gauss1_tile160", b="hv_gauss1_tile160")
+    out["t7s_w07"] = dict(t7=0.7, a="hh_gauss1_tile160", b="hv_gauss1_tile160")
+    out["t7max"] = dict(t7=0.5, mode="max", a="hh_D", b="fus_nogate_hv10")
+    out["t7smax"] = dict(t7=0.5, mode="max", a="hh_gauss1_tile160", b="hv_gauss1_tile160")
     out["ref_hh_ia"] = dict(ref="hh_ia")
     out["ref_hhhv_snr"] = dict(ref="hhhv_snr")
     out["ref_vae"] = dict(ref="vae")              # current production input, same pairs and harness
@@ -219,11 +230,16 @@ def render_pass(task):
 
 def _render_tasks(setting, pairs):
     seen, tasks = set(), []
+    s = SETTINGS[setting]
     for r in pairs:
         for p in (r["source"], r["target"]):
             if p not in seen:
                 seen.add(p)
-                tasks.append((setting, setting, r["aoi"], p, T3 / "render" / setting / f"{p}.tiff"))
+                if "t7" in s:
+                    tasks.append((setting, s["a"], r["aoi"], p, T3 / "render" / setting / "hh" / f"{p}.tiff"))
+                    tasks.append((setting, s["b"], r["aoi"], p, T3 / "render" / setting / "hv" / f"{p}.tiff"))
+                else:
+                    tasks.append((setting, setting, r["aoi"], p, T3 / "render" / setting / f"{p}.tiff"))
     return tasks
 
 
@@ -256,7 +272,11 @@ def _worker(rank, jobs, done):
             return abs((self.target.time_utc - self.source.time_utc).total_seconds())
 
     config = load_config(EXP / "runs" / CONFIG_RUN / "control/config.json")
-    processor = PairProcessor(config, EfficientLoFTR(config.matcher))
+    base_matcher = EfficientLoFTR(config.matcher)
+    processor = PairProcessor(config, base_matcher)
+    from t7_fused import FusedLoFTR, install_patch
+    install_patch()   # only affects passes rendered under .../<setting>/hh/ (T7 settings)
+    fused = {}
     records = {}
     for aoi in AOIS:
         for rec in load_catalogue(EXP / "runs" / f"{WINDOW}-{aoi}-hh_ia/control/catalogue.json").records:
@@ -270,10 +290,18 @@ def _worker(rank, jobs, done):
         t0 = time.time()
         try:
             a, b = (r["source"], r["target"]) if direction == "fw" else (r["target"], r["source"])
-            src = replace(records[a], path=T3 / "render" / setting / f"{a}.tiff")
-            tgt = replace(records[b], path=T3 / "render" / setting / f"{b}.tiff")
+            sub = T3 / "render" / setting
+            proc = processor
+            if "t7" in SETTINGS[setting]:
+                sub = sub / "hh"
+                key = (SETTINGS[setting]["t7"], SETTINGS[setting].get("mode", "sum"))
+                if key not in fused:
+                    fused[key] = PairProcessor(config, FusedLoFTR(base_matcher, *key))
+                proc = fused[key]
+            src = replace(records[a], path=sub / f"{a}.tiff")
+            tgt = replace(records[b], path=sub / f"{b}.tiff")
             pair = ImagePair(src, tgt) if direction == "fw" else ReversedPair(src, tgt)
-            res = processor.process(pair)
+            res = proc.process(pair)
             f, m = res.field, res.matches
             ex, ey = edges[r["aoi"]]
             cells = np.histogram2d(m.source_xy_m[:, 0], m.source_xy_m[:, 1], [ex, ey])[0].T.astype(np.uint16)
