@@ -36,7 +36,7 @@ from pathlib import Path
 import numpy as np
 
 ARMS = ("vae", "vae_hvtex", "hh", "hh_ia", "hh_ia_noclahe", "hh_ia_lee", "hvtex_ia")
-OPTIONAL_ARMS = ("hv", "hvden_ia", "hh_grad", "hhhv_snr", "hh_ia_ml")
+OPTIONAL_ARMS = ("hv", "hvden_ia", "hh_grad", "hhhv_snr", "hh_ia_ml", "hvtex_ia_noclahe")
 # Summer arms (8 Dec 2026). hh_grad: magnitude of the gradient of Lee-filtered, smoothed, IA-corrected HH dB, sqrt-scaled - edges of
 # floes and leads without absolute brightness, so a melt-freeze change of backscatter level or contrast sign between
 # the two dates does not change the image (dropped after the smoke test: speckle still dominates in melt).
@@ -55,7 +55,7 @@ VAE_RECIPE = dict(weights="weights/calibrated_local_ref_global_fixed_best.pth",
 # From the 0.5-99.5 % dB percentiles of three smoke-test frames (Jan pack, Aug pack, Aug Fram), with margin;
 # step 0 re-checks them on the pooled stats of all case frames before the arms are made.
 DB_RANGE = {"hh": (-33.0, -5.0), "hh_ia": (-33.0, -5.0), "hh_ia_noclahe": (-33.0, -5.0), "hh_ia_lee": (-33.0, -5.0), "hh_ia_ml": (-33.0, -5.0), "hv": (-35.0, -16.0),
-            "hvden_ia": (-46.0, -16.0), "hvtex_ia": (-40.0, -16.0)}
+            "hvden_ia": (-46.0, -16.0), "hvtex_ia": (-40.0, -16.0), "hvtex_ia_noclahe": (-40.0, -16.0)}
 
 _state = {}
 
@@ -165,7 +165,7 @@ def process(task):
         hvtex = None
         steps = {"read_calibrate_s": time.time() - start}
         t_step = time.time()
-        if {"vae_hvtex", "hvtex_ia", "hhhv_snr"} & set(arms):
+        if {"vae_hvtex", "hvtex_ia", "hhhv_snr", "hvtex_ia_noclahe"} & set(arms):
             Sentinel1Image = pp._load_s1denoise_class()
             _patch_s1denoise_scalloping()
             image = Sentinel1Image(frame)
@@ -213,7 +213,7 @@ def process(task):
                 elif arm == "hvden_ia":
                     slope = slopes["hvden_fitted"] if np.isfinite(slopes["hvden_fitted"]) else 0.0
                     db = _db(hvden) - slope * (ia - IA_REFERENCE_DEG)
-                elif arm == "hvtex_ia":
+                elif arm in ("hvtex_ia", "hvtex_ia_noclahe"):  # _noclahe: T3 sweep cache (dB code, 0.094 dB steps)
                     slope = slopes["hvtex_fitted"] if np.isfinite(slopes["hvtex_fitted"]) else 0.0
                     db = _db(hvtex) - slope * (ia - IA_REFERENCE_DEG)
                 elif arm == "hh_grad":   # on Lee-filtered HH: unfiltered speckle turns into random edge loops

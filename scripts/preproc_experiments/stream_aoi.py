@@ -3,7 +3,8 @@ passes, stitch those passes for every arm, delete the batch's frame images, repe
 (~250 MB per frame for 7 arms) plus the AOI passes, instead of every frame of the window.
 
 Resumable: passes that already have a sidecar for every arm are skipped.
-Usage (rank5 env): python stream_aoi.py CASES_JSON WINDOW AOI [--batch-frames 24] [--workers 16] [--arms a,b,...]"""
+Usage (rank5 env): python stream_aoi.py CASES_JSON WINDOW AOI [--batch-frames 24] [--workers 16] [--arms a,b,...]
+       [--passes FILE]   (only these passes: lines "S1B 022741" = platform, absolute orbit)"""
 import argparse, json, os, re, subprocess, time
 from pathlib import Path
 
@@ -23,6 +24,7 @@ def main():
     p.add_argument("--batch-frames", type=int, default=24)
     p.add_argument("--workers", type=int, default=16)
     p.add_argument("--arms", default=DEFAULT_ARMS)
+    p.add_argument("--passes")
     a = p.parse_args()
     arms = a.arms.split(",")
     frames = json.loads((EXP / "lists" / f"frames_{a.window}.json").read_text())[a.aoi]
@@ -30,6 +32,10 @@ def main():
     for raw in sorted(frames):
         m = ID.match(scene_of(raw))
         passes.setdefault((m.group(1), m.group(2)), []).append(raw)
+    if a.passes:
+        wanted = {tuple(line.split()) for line in Path(a.passes).read_text().splitlines() if line.strip()}
+        passes = {k: v for k, v in passes.items() if k in wanted}
+        frames = [raw for v in passes.values() for raw in v]
 
     def done(key):
         return all(any((EXP / "passes" / a.window / a.aoi / arm).glob(f"{key[0]}_*_{key[1]}_*.json")) for arm in arms)
