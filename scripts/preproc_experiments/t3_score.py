@@ -46,6 +46,7 @@ def fb_errors(fw, bw):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--csv")
+    p.add_argument("--vs", help="compare every setting to this one (e.g. ref_vae) instead of its base default")
     args = p.parse_args()
     pairs = json.loads((T3 / "pairs.json").read_text())
     import hashlib
@@ -84,6 +85,7 @@ def main():
             continue
         ref = "fus_D" if base_of(s) == "fus" and s != "ref_hh_ia" else "hh_D"
         ref = "hh_D" if s == "ref_hh_ia" else ref
+        ref = args.vs or ref
         diffs = [100 * (rows[i]["cov"] - data[ref][i]["cov"]) for i in ok if ref in data and data[ref][i] is not None]
         diffs = np.array(diffs)
         if diffs.size:

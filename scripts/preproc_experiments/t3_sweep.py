@@ -79,6 +79,8 @@ def _settings():
             out["fus_nogate_gauss1_tile160"] = dict(d, snr_gate=False, smooth=("gauss", 1), clahe=(2.0, 160))
     out["ref_hh_ia"] = dict(ref="hh_ia")
     out["ref_hhhv_snr"] = dict(ref="hhhv_snr")
+    out["ref_vae"] = dict(ref="vae")              # current production input, same pairs and harness
+    out["ref_vae_hvtex"] = dict(ref="vae_hvtex")
     return out
 
 
