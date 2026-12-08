@@ -18,10 +18,17 @@ def _one(args):
     base = t3.EXP / "passes" / window / aoi
     out = base / arm / f"{pid}.tiff"
     if out.exists() and out.with_suffix(".json").exists():
+        _sidecar(base, arm, pid)   # refresh: early sidecars pointed at hh_ia_noclahe
         return "exists"
     t3.render_pass((arm, setting, aoi, pid, out))
-    shutil.copyfile(base / "hh_ia_noclahe" / f"{pid}.json", out.with_suffix(".json"))
+    _sidecar(base, arm, pid)
     return "ok"
+
+
+def _sidecar(base, arm, pid):
+    """Copy the hh_ia_noclahe sidecar, pointing its filepath at this arm's tiff (the catalogue is built from it)."""
+    text = (base / "hh_ia_noclahe" / f"{pid}.json").read_text()
+    (base / arm / f"{pid}.json").write_text(text.replace("/hh_ia_noclahe/", f"/{arm}/"))
 
 
 def main():
