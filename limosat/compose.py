@@ -340,7 +340,7 @@ def _extension_row(value: ScoredExtension) -> dict:
     return {
         "trajectory_id": extension.trajectory_id,
         "pair_id": extension.pair_id,
-        "pair_kind": "primary",
+        "pair_kind": "primary" if extension.target_position_basis == "primary_pair_field" else "back_projection",
         "source_image_id": extension.source_image_id,
         "target_image_id": extension.target_image_id,
         "start_time_utc": extension.start_time_utc,
