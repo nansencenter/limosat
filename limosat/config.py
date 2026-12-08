@@ -293,10 +293,6 @@ class TrajectoryConfig:
     # A trajectory continues from its latest observation, or past a dead end from an earlier
     # one, so it is one path in time (fixed behaviour, see composition.md).
 
-    # Experimental, undecided: a trajectory that a sampled pair A -> C will continue but that is
-    # not on an image B in between is placed on B through the pair B -> C (x_B + d_BC(x_B) = x_C).
-    back_projected_sightings: bool = False
-
     def __post_init__(self) -> None:
         if self.new_point_exclusion_radius_m <= 0:
             raise ValueError("new_point_exclusion_radius_m must be positive")

@@ -1,15 +1,13 @@
 import json
-from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from limosat import FieldEdge, ImageRecord, TrajectoryConfig
 from limosat.config import load_config
 from limosat.trajectory import iter_global_trajectory_batches
-from test_trajectories import GRID, START, _field, _settings
+from test_trajectories import START, _field, _settings
 
 
 def _images(b_hours, c_hours):
@@ -103,31 +101,3 @@ def test_configurations_with_removed_trajectory_methods_are_refused(tmp_path):
                     {"continue_from_latest_only": False}):
         with pytest.raises(ValueError, match="removed method"):
             _config(tmp_path, removed)
-
-
-def test_back_projected_sighting_places_the_trajectory_on_the_image_in_between():
-    """a -> c and b -> c (no a -> b). With back-projected sightings each trajectory seeded on a, which a -> c
-    will continue, is placed on b where b -> c leads to its endpoint on c, and continues from b to c."""
-    images = [ImageRecord(n, Path("/tmp/unused.tif"), START + timedelta(hours=h), "c")
-              for n, h in (("a", 0), ("b", 24), ("c", 48))]
-    a_c = _field("a", "c", 0, [20.0, 0.0], target_step=2)
-    b_c = _field("b", "c", 1, [0.0, 0.0], target_step=2)
-    b_c = replace(b_c, displacement_m=np.c_[10.0 + 0.01 * GRID[:, 0], np.zeros(len(GRID))])   # varies across the field
-    edges = [FieldEdge(a_c), FieldEdge(b_c)]
-    batches = list(iter_global_trajectory_batches(edges, images, _settings(), TrajectoryConfig(
-        new_point_exclusion_radius_m=500.0, back_projected_sightings=True)))
-    points = [p for batch in batches for p in batch.points]
-    on_b = {p.trajectory_id: p for p in points if p.image_id == "b"}
-    on_c = {p.trajectory_id: p for p in points if p.image_id == "c"}
-    # the two at x = 0 m (x_B = 9.9 m); at x = 1000 m x_B = 1000 m lies on the field's edge, the first guess outside
-    assert len(on_b) == 2 and {p.position_basis for p in on_b.values()} == {"pair_back_projection"}
-    for identity, p in on_b.items():
-        assert abs(p.x_m + 10.0 + 0.01 * p.x_m - on_c[identity].x_m) < 1e-6    # x_B + d_BC(x_B) = x_C
-    extensions = [e for batch in batches for e in batch.extensions]
-    assert sorted((e.source_image_id, e.target_image_id) for e in extensions) == [("a", "b")] * 2 + [("a", "c")] * 2 + [("b", "c")] * 2
-    assert {e.pair_id for e in extensions if e.target_image_id == "b"} == {"a__c+b__c"}
-    plain = list(iter_global_trajectory_batches(edges, images, _settings(),
-                                                TrajectoryConfig(new_point_exclusion_radius_m=500.0)))
-    assert not [p for batch in plain for p in batch.points if p.image_id == "b"]
-    assert np.allclose(sorted(p.x_m for batch in plain for p in batch.points if p.image_id == "c"),
-                       sorted(p.x_m for p in on_c.values()))

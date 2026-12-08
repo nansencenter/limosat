@@ -359,15 +359,6 @@ def compose_batches(
             for ahead in validity_targets[start:start + _VALIDITY_LOOKAHEAD]:
                 if ahead not in validity_ahead:
                     validity_ahead[ahead] = validity_pool.submit(target_validity_factory, ordered_images[ahead])
-        ahead = validity_ahead.pop(step, None)
-        step_validity: list = []
-
-        def validity_here():
-            # This image's target validity (endpoints on it), built once.
-            if not step_validity:
-                step_validity.append(ahead.result() if ahead is not None else target_validity_factory(image))
-            return step_validity[0]
-
         if step:
             samples = [
                 (source_step, spec.source_time_utc, pending.pop(spec.pair_id).result(),
@@ -383,8 +374,9 @@ def compose_batches(
                  edge)
                 for source_step, source_time, values, edge in samples
             ]
+            ahead = validity_ahead.pop(step, None)
             if target_validity_factory is not None and any(values.identities for _s, _t, values, _e in samples):
-                target_validity = validity_here()
+                target_validity = ahead.result() if ahead is not None else target_validity_factory(image)
                 samples = [
                     (source_step, source_time,
                      _valid_targets(values, positions[source_step], target_validity), edge)
@@ -442,28 +434,8 @@ def compose_batches(
                     )
                 )
 
-        step_nodes = {spec.pair_id: nodes(spec.pair_id) for _s, _t, spec in outgoing_by_source.get(step, ())} \
-            if trajectory_config.add_as_coverage_enters or trajectory_config.back_projected_sightings else {}
-        if trajectory_config.back_projected_sightings and step:
-            for identity, source_step, xy, pair_id, stats in _back_projections(
-                    step, outgoing_samples, outgoing_by_source, step_nodes, latest_step, positions[step],
-                    image_seconds, submit, validity_here if target_validity_factory is not None else None):
-                source_image = ordered_images[source_step]
-                source_xy = positions[source_step][identity]
-                positions[step][identity] = xy
-                latest_step[identity] = step
-                latest_source[identity] = source_step
-                _observed(observed_steps, identity, step, ordered_images, hold_seconds)
-                points.append(_point(identity, image, "observed", "pair_back_projection", xy, pair_id, *stats))
-                extensions.append(TrajectoryExtension(
-                    trajectory_id=identity, pair_id=pair_id, source_image_id=source_image.image_id,
-                    target_image_id=image.image_id, start_time_utc=source_image.time_utc, end_time_utc=image.time_utc,
-                    x0_m=float(source_xy[0]), y0_m=float(source_xy[1]), x1_m=float(xy[0]), y1_m=float(xy[1]),
-                    target_state="observed", target_position_basis="pair_back_projection",
-                    selected_matches=stats[0], support_radius_m=stats[1], maximum_residual_m=stats[2]))
-
         if trajectory_config.add_as_coverage_enters:
-            candidates = _outgoing_points(step_nodes.values())
+            candidates = _outgoing_points(outgoing_by_source.get(step, ()), nodes)
             if seed_filter_factory is not None and len(candidates):
                 candidates = candidates[
                     np.asarray(seed_filter_factory(image)(candidates), dtype=bool)
@@ -575,7 +547,8 @@ def _utc(value: datetime, name: str) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _outgoing_points(values) -> np.ndarray:
+def _outgoing_points(outgoing, nodes) -> np.ndarray:
+    values = [nodes(spec.pair_id) for _source, _target, spec in outgoing]
     values = [value for value in values if len(value)]
     return (
         np.unique(np.vstack(values), axis=0)
@@ -606,7 +579,7 @@ def _predicted_positions(outgoing_samples, step, ordered_images, latest_step, cu
         source_step, target_step, identities, queries, _future = entry
         if target_step <= step or source_step >= step or not len(identities):
             continue
-        ids, start, displacement, _values = _resolved(entry)
+        ids, start, displacement = _resolved(entry)
         if not len(ids):
             continue
         source_time = ordered_images[source_step].time_utc
@@ -629,14 +602,14 @@ _SAME_VISIT_SECONDS = 3_600.0
 
 
 def _resolved(entry):
-    """An outgoing-pair entry's supported samples: (identities, start positions, displacements, samples)."""
+    """An outgoing-pair entry's supported samples: (identities, start positions, displacements)."""
     if not isinstance(entry[4], tuple):
         _source, _target, identities, queries, future = entry
         values = future.result()
         index = np.searchsorted(np.asarray(identities), np.asarray(values.identities)) \
             if values.identities else np.empty(0, dtype=int)
         entry[4] = (np.asarray(values.identities), queries[index] if len(index) else np.empty((0, 2)),
-                    values.displacement_m, values)
+                    values.displacement_m)
     return entry[4]
 
 
@@ -669,81 +642,6 @@ def _observed(observed_steps, identity, step, ordered_images, hold_seconds) -> N
     now = ordered_images[step].time_utc
     while steps and (now - ordered_images[steps[0]].time_utc).total_seconds() > hold_seconds:
         steps.pop(0)
-
-
-# A back-projected position is accepted when two iterations agree to within this.
-_BACK_PROJECTION_TOLERANCE_M = 50.0
-# Pairs B -> C are searched for trajectories predicted within this of one of their field nodes.
-_BACK_PROJECTION_NODE_DISTANCE_M = 6_000.0
-
-
-def _back_projections(step, outgoing_samples, outgoing_by_source, step_nodes, latest_step, current,
-                      image_seconds, submit, validity):
-    """Sightings on this image (B) of trajectories that are not on it but that a sampled pair A -> C
-    (A before B, C after) will continue: the position x_B with x_B + d_BC(x_B) = x_C through the
-    pair B -> C, x_C the A -> C endpoint. Fixed-point iteration from the position interpolated in time,
-    accepted when two iterations agree. Yields (identity, source step A, x_B, link id, (selected
-    matches, support radius, maximum residual): the worse of the two pairs)."""
-    now = image_seconds[step]
-    leaving = {target: spec for _source, target, spec in outgoing_by_source.get(step, ())}
-    trees = {target: cKDTree(step_nodes[spec.pair_id]) for target, spec in leaving.items()
-             if len(step_nodes.get(spec.pair_id, ()))}
-    best: dict[str, tuple] = {}
-    for pair_id, entry in outgoing_samples.items():
-        source_step, target_step = entry[0], entry[1]
-        if not (source_step < step < target_step) or target_step not in trees \
-                or now - image_seconds[source_step] < _SAME_VISIT_SECONDS:
-            continue
-        ids, start, displacement, values = _resolved(entry)
-        if not len(ids):
-            continue
-        fraction = (now - image_seconds[source_step]) / (image_seconds[target_step] - image_seconds[source_step])
-        guess = start + displacement * fraction
-        near, _ = trees[target_step].query(guess, distance_upper_bound=_BACK_PROJECTION_NODE_DISTANCE_M)
-        for k in np.flatnonzero(np.isfinite(near)):
-            identity = str(ids[k])
-            if latest_step.get(identity) != source_step or identity in current:
-                continue
-            key = (target_step, pair_id)
-            if identity not in best or key < best[identity][0]:
-                best[identity] = (key, source_step, guess[k], start[k] + displacement[k],
-                                  (values.selected_matches[k], values.support_radius_m[k], values.maximum_residual_m[k]))
-    by_target: dict[int, list[str]] = {}
-    for identity, item in best.items():
-        by_target.setdefault(item[0][0], []).append(identity)
-    for target_step in sorted(by_target):
-        spec = leaving[target_step]
-        chosen = sorted(by_target[target_step])
-        end = np.vstack([best[identity][3] for identity in chosen])
-        xy = np.vstack([best[identity][2] for identity in chosen])
-        ok = np.ones(len(chosen), dtype=bool)
-        previous = xy.copy()
-        stats = None
-        for _iteration in range(2):
-            ids = tuple(identity for identity, keep in zip(chosen, ok) if keep)
-            if not ids:
-                break
-            values = submit(spec.pair_id, ids, xy[ok], target_step).result()
-            supported = np.isin(np.asarray(chosen), np.asarray(values.identities, dtype=object)) & ok
-            index = np.searchsorted(np.asarray(values.identities, dtype=object), np.asarray(chosen, dtype=object)[supported])
-            previous = xy.copy()
-            xy[supported] = end[supported] - values.displacement_m[index]
-            ok = supported
-            stats = (values, index)
-        if stats is None or not ok.any():
-            continue
-        ok &= np.hypot(*(xy - previous).T) < _BACK_PROJECTION_TOLERANCE_M
-        if validity is not None and ok.any():
-            ok[ok] = np.asarray(validity()(xy[ok]), dtype=bool)
-        values, index = stats
-        at = np.full(len(chosen), -1)
-        at[np.isin(np.asarray(chosen), np.asarray(values.identities, dtype=object))] = index
-        for k in np.flatnonzero(ok):
-            identity = chosen[k]
-            (_t, ac_pair_id), source_step, _guess, _end, (sel, rad, res) = best[identity]
-            stats_bc = (values.selected_matches[at[k]], values.support_radius_m[at[k]], values.maximum_residual_m[at[k]])
-            yield (identity, source_step, xy[k].copy(), f"{ac_pair_id}+{spec.pair_id}",
-                   (float(min(sel, stats_bc[0])), float(max(rad, stats_bc[1])), float(max(res, stats_bc[2]))))
 
 
 def _latest_only(values: PairSamples, source_step: int, latest_step: dict[str, int],
