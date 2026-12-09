@@ -72,8 +72,7 @@ open water) are dropped first.
 
 `limosat plan CONFIG` prints the plan's counts without loading the matcher; the plan
 is cached under `output_directory/plan-cache`, keyed by the catalogue, the routing
-settings and the planning code. An explicit `candidate_pair_ids` list is a
-diagnostic allowlist: every accepted listed pair becomes primary.
+settings and the planning code.
 
 ## Matching
 
@@ -84,7 +83,7 @@ local vector consensus, and fold gates are applied in EPSG:3413 metres.
 
 ### Tile data and GPU execution
 
-Production does not read input tiles from NPZ files. For a native run, Rasterio reads each source COG scene into the four-scene RAM cache
+Production does not read input tiles from NPZ files. Rasterio reads each source COG scene into the four-scene RAM cache
 on first use. North-up 512x512 tiles are then resampled from those in-memory
 arrays and passed directly to the GPU:
 
@@ -148,10 +147,10 @@ pair.
 Inference tiles cover the source footprint intersected with the target
 footprint buffered by the elapsed-time physical displacement limit. A validity
 gate avoids inference only where source-core and target support cannot contain
-a physically reachable endpoint pair. Optional OSI SAF filtering prefers
-`ice_conc_unfiltered` and skips only when a complete sample grid is below the
-configured SIC threshold on both dates. Missing, stale, partial, or one-date
-evidence keeps the tile. SIC paths and SHA256 checksums and every gate count
+a physically reachable endpoint pair. The OSI SAF open-water gate prefers
+`ice_conc_unfiltered` and skips a tile only when a complete sample grid is below
+the configured SIC threshold on both dates; partial or one-date evidence keeps
+the tile (missing days: see Missing inputs). SIC paths and SHA256 checksums and every gate count
 are recorded with the completed pair.
 
 Residual field recovery may rerun a tile when a large routing residual and
@@ -223,7 +222,10 @@ through MPS) -> primary-compose (CPU). `STOP_AFTER=primary-pairs` stops after
 matching; `--start-at primary-compose` later composes with the then-current
 checkout. Stage submissions are logged in `control/chain.log`.
 
-For a restart under a changed configuration choose a new `run_id` and
+A run database records the configuration and code hashes it was prepared with and
+refuses a different checkout, so finish a run with the checkout that prepared it, or
+prepare a new run against the same shared pair store to reuse its compatible pair
+products. For a restart under a changed configuration choose a new `run_id` and
 database/output path; reusing a `run_id` with a different resolved configuration is
 rejected. With a shared pair store, the new run reuses every pair whose matching
 fingerprint is unchanged. Configuration files written by earlier versions still load when their removed

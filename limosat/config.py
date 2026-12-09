@@ -149,8 +149,6 @@ class RoutingConfig:
     candidate_minimum_overlap_area_m2: float = 1_024_000_000.0
     exclude_same_acquisition_pass: bool = True
     require_orbit_metadata: bool = False
-    # Pair allow-list for experiments (empty: every planned pair).
-    candidate_pair_ids: tuple[str, ...] = ()
     # Each fine tile's target window is placed by one coarse (320 m) match centred on it.
     coarse_pixel_size_m: float = 320.0
     coarse_minimum_matches: int = 12
@@ -221,11 +219,6 @@ class RoutingConfig:
             )
         if self.candidate_minimum_overlap_area_m2 < 0:
             raise ValueError("candidate_minimum_overlap_area_m2 cannot be negative")
-        object.__setattr__(
-            self,
-            "candidate_pair_ids",
-            tuple(sorted(set(self.candidate_pair_ids))),
-        )
 
 
 @dataclass(frozen=True)
@@ -284,7 +277,6 @@ class SurfaceConfig:
 class TrajectoryConfig:
     """Observed trajectory construction settings in projected metres."""
 
-    add_as_coverage_enters: bool = True
     new_point_exclusion_radius_m: float = 3_000.0
     # New points are not seeded within new_point_exclusion_radius_m of any trajectory's
     # position at the image time: those observed on the image and, by predicted occupancy,
@@ -465,6 +457,8 @@ _REMOVED_SETTINGS = {
     },
     "routing": {
         "primary_selection": "next_observation",
+        # Pair allow-list for experiments: empty planned every pair.
+        "candidate_pair_ids": [],
         # Ignored by next-observation selection, so any value describes the kept method.
         "primary_maximum_pairs_per_target": _ANY,
         "source_coverage_completion": False,
@@ -486,6 +480,8 @@ _REMOVED_SETTINGS = {
     },
     "trajectories": {
         "convergence_audit_radius_m": _ANY,
+        # Seeding could be switched off; it never was.
+        "add_as_coverage_enters": True,
         # Merging young duplicate trajectories and the seed live window (Dec 2026): both
         # repaired seeding duplicates, which predicted occupancy now prevents.
         "merge_radius_m": None,

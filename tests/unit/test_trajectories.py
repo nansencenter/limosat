@@ -11,7 +11,7 @@ from limosat import (
     TrajectoryConfig,
     iter_global_trajectory_batches,
 )
-from limosat.trajectory import _supported_continuations
+from continuations import _supported_continuations
 
 
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)
@@ -124,9 +124,9 @@ def test_competing_continuations_prefer_the_most_recent_source():
             incoming, positions, ids,
             FieldConfig(grid_spacing_m=4_000.0, maximum_triangle_edge_m=6_400.0),
         )
-        assert chosen["parcel-d"].edge is newer
+        assert chosen["parcel-d"].pair_id == "b__c"
         np.testing.assert_array_equal(chosen["parcel-d"].displacement_m, [200., 0.])
-        assert chosen["parcel-c"].edge is newer  # bridged rigidly
+        assert chosen["parcel-c"].pair_id == "b__c"  # bridged rigidly
 
 
 

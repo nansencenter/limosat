@@ -4,6 +4,8 @@ import json
 import numpy as np
 import pytest
 
+from limosat.catalog import ImagePair
+
 from limosat import (
     DisplacementField,
     FieldConfig,
@@ -25,7 +27,7 @@ def test_catalogue_orders_utc_components_and_preserves_identity(tmp_path):
     )
     catalogue = ImageCatalogue([later, earlier])
 
-    pair = catalogue.adjacent_pairs("c")[0]
+    pair = ImagePair(*catalogue.components()["c"][:2])
 
     assert pair.pair_id == "first__second"
     assert pair.elapsed_seconds == 86_400.0

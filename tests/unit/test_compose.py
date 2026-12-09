@@ -24,7 +24,7 @@ from limosat import (
 )
 from limosat.compose import compose_primary
 from limosat.imagery import TargetPixelValidity
-from limosat.trajectory import _supported_continuations, iter_global_trajectory_batches
+from limosat.trajectory import iter_global_trajectory_batches
 
 
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)
@@ -140,20 +140,26 @@ def test_invalid_preferred_endpoint_does_not_hide_valid_pair():
         _field((200.0, 0.0)), pair_id="alternate__b",
         selected_matches=np.full(4, 20),
     )
-    incoming = [
-        (0, 1, FieldEdge(valid_field)),
-        (0, 1, FieldEdge(preferred_field)),
+    images = [
+        ImageRecord("a", Path("/tmp/a.tif"), START),
+        ImageRecord("b", Path("/tmp/b.tif"), START + timedelta(days=1)),
     ]
-    positions = [{"parcel": np.array([0.0, 0.0])}, {}]
-    chosen = _supported_continuations(
-        incoming, positions, ["parcel"], _field_config(),
-        target_validity=lambda xy: xy[:, 0] < 150.0,
-    )
-    np.testing.assert_allclose(chosen["parcel"].displacement_m, [100.0, 0.0])
-    assert _supported_continuations(
-        incoming, positions, ["parcel"], _field_config(),
-        target_validity=lambda xy: np.zeros(len(xy), dtype=bool),
-    ) == {}
+
+    def extensions(validity):
+        batches = iter_global_trajectory_batches(
+            [FieldEdge(valid_field), FieldEdge(preferred_field)], images, _field_config(),
+            TrajectoryConfig(), target_validity_factory=lambda image: validity,
+        )
+        return [value for batch in batches for value in batch.extensions]
+
+    # The preferred pair (more matches) ends at x + 200 m, invalid on the target; the other
+    # pair's endpoint (x + 100 m) is valid only for the seeds at x = 0.
+    linked = extensions(lambda xy: xy[:, 0] < 150.0)
+    assert len(linked) == 2
+    assert {value.pair_id for value in linked} == {"a__b"}
+    for value in linked:
+        np.testing.assert_allclose(value.displacement_m, [100.0, 0.0])
+    assert extensions(lambda xy: np.zeros(len(xy), dtype=bool)) == []
 
 
 def test_trajectory_batches_expose_direct_extensions_without_a_second_scan():

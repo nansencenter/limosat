@@ -62,7 +62,8 @@ row on an image that a pair from its latest observation reaches without supporti
 through another pair from that observation.
 
 Before choosing an incoming pair, composition checks each inferred endpoint against that target image's raster bounds
-and invalid-pixel band. An endpoint outside the raster or on a pixel with mask value at least 2 cannot become an
+and invalid-pixel band. An endpoint outside the raster or on a pixel with mask value at least `scene_mask_invalid_from` (production 3: the
+scenes' own land mask is not used; land comes from the land raster) cannot become an
 observed point; another valid incoming pair may still continue the trajectory. An endpoint that is invalid on the
 target frame but valid on another frame of the same acquisition pass (same platform and absolute orbit, seconds apart)
 is accepted.
@@ -86,7 +87,7 @@ open-water gate at matching is separate.
 
 ## Seeding and predicted occupancy
 
-New trajectories are seeded at the field nodes of the image's outgoing primary pairs (`add_as_coverage_enters`). A node
+New trajectories are seeded at the field nodes of the image's outgoing primary pairs. A node
 is not seeded if a trajectory is within `new_point_exclusion_radius_m` (production 3 km) of it at the image time:
 
 - a trajectory observed on the image, or
@@ -121,8 +122,7 @@ without rematching.
   24 neighbours); strong local anomalies are marked for review, not rejected. Locations with fewer than eight
   neighbours get no local decision.
 
-`trajectory-extensions-qc-v1.parquet` records accepted and review rows; the `accepted` column excludes only speed
-failures.
+`trajectory-extensions-qc-v1.parquet` records every extension; `accepted` is false only for speed failures.
 
 ## Inputs and outputs
 

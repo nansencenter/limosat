@@ -172,7 +172,8 @@ def prepare_sic(root, days, download=False, base_url=SIC_BASE_URL):
 
 
 def asi_coverage(root, grid, start_utc, stop_utc):
-    """Count available daily ASI files; missing days keep positions (no exclusion)."""
+    """Count available daily ASI files (prepare replaces a missing day by the nearest day within three,
+    and stops beyond that)."""
     present, missing = 0, []
     day = start_utc.date()
     while day < stop_utc.date():
@@ -273,7 +274,7 @@ def parser():
                         help="next-observation pairs longer than this get a backup pair")
     result.add_argument("--edge-drift-m-per-day", type=float, default=10000.0,
                         help="cells this drift speed times the interval from the target's edge get a "
-                        "backup pair (0: off; 1-14 March 2020: avoidable losses -12 %% for +14 %% pairs)")
+                        "backup pair (0: off)")
     result.add_argument("--new-point-exclusion-radius-m", type=float, default=3000.0)
     result.add_argument(
         "--pair-store", type=Path, default=work_root / "eloftr-pair-store",

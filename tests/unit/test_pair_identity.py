@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from limosat.catalog import ImagePair
+
 import limosat
 from limosat import PairProductStore
 from limosat.config import (
@@ -35,8 +37,8 @@ MATCHING_MODULES = (
     "efficientloftr.py", "field.py", "imagery.py", "models.py", "pairs.py",
     "routing.py", "surface.py", "tile_gates.py",
 )
-# da0b3454 (on stitched passes): a missing SIC file falls back to the nearest day within three (recorded), else is an error; products unchanged where the file exists.
-MATCHING_MODULES_SHA256 = "da0b3454e4043a67d191b4e6c4144d9621862cf104bedc6a6eef787f5d26b382"
+# 60a6e4f1: unused helpers removed from imagery.py (products unchanged).
+MATCHING_MODULES_SHA256 = "60a6e4f16ce636bc7f7991ec00b98a87a4773831103d20682e14fedbd4e3f10d"
 
 
 def test_every_configuration_setting_is_classified_for_pair_identity():
@@ -90,7 +92,7 @@ def test_runs_with_one_matching_fingerprint_share_primary_pairs(tmp_path):
         pair_product_directory=str(tmp_path / "second-pairs"),
         trajectories=TrajectoryConfig(new_point_exclusion_radius_m=3_000.0),
     )
-    pair = catalogue(tmp_path).adjacent_pairs("component")[0]
+    pair = ImagePair(*catalogue(tmp_path).components()["component"][:2])
     saved = PairProductStore(first).save(pair, result(pair))
     assert saved.path.parent == store / matching_sha256(first) / "primary"
 
@@ -108,7 +110,7 @@ def test_runs_with_one_matching_fingerprint_share_primary_pairs(tmp_path):
 def test_shared_pairs_are_refused_when_a_scene_file_differs(tmp_path):
     store = tmp_path / "store"
     cfg = replace(config(tmp_path), pair_store_directory=str(store))
-    pair = catalogue(tmp_path).adjacent_pairs("component")[0]
+    pair = ImagePair(*catalogue(tmp_path).components()["component"][:2])
     PairProductStore(cfg).save(pair, result(pair))
     with pair.target.path.open("ab") as stream:
         stream.write(b"another version of this scene")

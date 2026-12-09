@@ -11,7 +11,7 @@ from .catalog import load_catalogue
 from .compose import compose_primary
 from .config import load_config
 from .pair_products import PairProductStore
-from .planning import run_plan, select_overlap_probe
+from .planning import run_plan
 from .stages import RunStages
 from .store import RunStore
 
@@ -54,14 +54,6 @@ def build_parser() -> argparse.ArgumentParser:
         "plan", help="inspect candidate image pairs without loading the matcher"
     )
     plan.add_argument("config", type=Path)
-    plan.add_argument(
-        "--probe-bin",
-        action="append",
-        default=[],
-        metavar="LOWER:UPPER",
-        help="select a bounded overlap stratum; may be repeated",
-    )
-    plan.add_argument("--maximum-per-bin", type=int, default=5)
     return parser
 
 
@@ -112,38 +104,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             "primary_pairs_per_target_distribution": primary_count_distribution,
             "planning_counts": candidate_plan.exclusion_counts,
         }
-        if arguments.probe_bin:
-            bins = tuple(_parse_overlap_bin(value) for value in arguments.probe_bin)
-            probe = select_overlap_probe(pairs, bins, arguments.maximum_per_bin)
-            result["overlap_probe"] = {
-                label: [
-                    {
-                        "pair_id": item.pair.pair_id,
-                        "overlap_fraction": item.overlap_fraction,
-                        "overlap_area_m2": item.overlap_area_m2,
-                        "elapsed_seconds": item.pair.elapsed_seconds,
-                        "skipped_images": item.skipped_images,
-                    }
-                    for item in values
-                ]
-                for label, values in probe.items()
-            }
-            result["candidate_pair_ids"] = sorted(
-                {
-                    item.pair.pair_id
-                    for values in probe.values()
-                    for item in values
-                }
-            )
     print(json.dumps(result, indent=2, sort_keys=True, default=str))
     return 0
 
-
-def _parse_overlap_bin(value: str) -> tuple[float, float]:
-    try:
-        lower, upper = (float(item) for item in value.split(":", 1))
-    except (TypeError, ValueError) as error:
-        raise ValueError(
-            f"invalid overlap bin {value!r}; expected LOWER:UPPER"
-        ) from error
-    return lower, upper

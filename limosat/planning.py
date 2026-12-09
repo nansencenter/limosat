@@ -99,15 +99,6 @@ def _planning_workers() -> int:
         return max(1, os.cpu_count() or 1)
 
 
-def plan_candidate_pairs(
-    catalogue: ImageCatalogue,
-    config: RoutingConfig,
-    grid_spacing_m: float = 4_000.0,
-) -> tuple[PlannedPair, ...]:
-    """Plan overlap-qualified candidates and a deterministic primary subset."""
-    return build_candidate_plan(catalogue, config, grid_spacing_m=grid_spacing_m).pairs
-
-
 def build_candidate_plan(
     catalogue: ImageCatalogue,
     config: RoutingConfig,
@@ -206,7 +197,7 @@ def build_candidate_plan(
 _PLANNING: dict = {}
 _EXCLUSIONS = (
     "below_minimum_elapsed", "above_maximum_elapsed", "same_acquisition_pass",
-    "below_minimum_overlap", "no_planning_cells", "not_in_pair_allowlist",
+    "below_minimum_overlap", "no_planning_cells",
 )
 
 
@@ -241,9 +232,6 @@ def _plan_source(source_index: int):
         if config.exclude_same_acquisition_pass and source.same_acquisition_pass(target):
             exclusions["same_acquisition_pass"] += 1
             continue
-        if config.candidate_pair_ids and pair.pair_id not in config.candidate_pair_ids:
-            exclusions["not_in_pair_allowlist"] += 1
-            continue
         target_footprint = footprints[target_index]
         if source_footprint is None or target_footprint is None:
             found.append((pair, None, None, target_index - source_index - 1, None, None))
@@ -268,13 +256,9 @@ def _plan_source(source_index: int):
             edge = imaged & ~_imaged_mask(source_footprint, target_footprint.buffer(-margin), grid)
         found.append((pair, overlap, overlap_area, target_index - source_index - 1, imaged, edge))
 
-    if config.candidate_pair_ids:
-        primary = {item[0].pair_id for item in found}
-        selection = {}
-    else:
-        primary, selection = _next_observation_selection(
-            found, config.next_observation_minimum_cells, config.next_observation_backup_after_hours,
-        )
+    primary, selection = _next_observation_selection(
+        found, config.next_observation_minimum_cells, config.next_observation_backup_after_hours,
+    )
     return (
         [(pair, overlap, area, skipped, pair.pair_id in primary) for pair, overlap, area, skipped, _mask, _edge in found],
         exclusions,
@@ -305,50 +289,6 @@ def _imaged_mask(source: BaseGeometry, target: BaseGeometry, grid) -> np.ndarray
     if domain.is_empty:
         return np.zeros(len(gx), dtype=bool)
     return shapely.intersects_xy(domain, gx, gy) & keep
-
-
-def select_overlap_probe(
-    planned: tuple[PlannedPair, ...],
-    bins: tuple[tuple[float, float], ...],
-    maximum_per_bin: int,
-) -> dict[str, tuple[PlannedPair, ...]]:
-    """Select a bounded deterministic sample of image pairs per overlap bin."""
-    if maximum_per_bin < 1:
-        raise ValueError("maximum_per_bin must be positive")
-    selected: dict[str, tuple[PlannedPair, ...]] = {}
-    for lower, upper in bins:
-        if not 0 <= lower < upper <= 1:
-            raise ValueError("overlap bins must satisfy 0 <= lower < upper <= 1")
-        label = f"{lower:.3f}-{upper:.3f}"
-        if label in selected:
-            raise ValueError(f"duplicate overlap bin: {label}")
-        candidates = sorted(
-            (
-                item
-                for item in planned
-                if item.overlap_fraction is not None
-                and lower <= item.overlap_fraction
-                and (
-                    item.overlap_fraction < upper
-                    or (upper == 1.0 and item.overlap_fraction <= upper)
-                )
-            ),
-            key=lambda item: (
-                item.pair.target.time_utc,
-                item.pair.target.image_id,
-                item.overlap_fraction,
-                item.pair.pair_id,
-            ),
-        )
-        if len(candidates) <= maximum_per_bin:
-            sample = candidates
-        else:
-            indices = np.linspace(
-                0, len(candidates) - 1, maximum_per_bin, dtype=int
-            )
-            sample = [candidates[index] for index in indices]
-        selected[label] = tuple(sample)
-    return selected
 
 
 def _footprint(image: ImageRecord) -> BaseGeometry:

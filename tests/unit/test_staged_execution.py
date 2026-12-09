@@ -10,6 +10,8 @@ import rasterio
 from rasterio.transform import from_origin
 import pytest
 
+from limosat.catalog import ImagePair
+
 from limosat import (
     DisplacementField,
     FieldConfig,
@@ -127,7 +129,7 @@ class Processor:
 
 def test_pair_product_round_trip_is_checked_and_immutable(tmp_path):
     cfg = config(tmp_path)
-    pair = catalogue(tmp_path).adjacent_pairs("component")[0]
+    pair = ImagePair(*catalogue(tmp_path).components()["component"][:2])
     products = PairProductStore(cfg)
     expected = result(pair)
 
@@ -180,7 +182,7 @@ def test_pair_product_round_trip_is_checked_and_immutable(tmp_path):
 
 def test_pair_products_outlive_code_changes_until_the_matching_version_changes(tmp_path):
     cfg = config(tmp_path)
-    pair = catalogue(tmp_path).adjacent_pairs("component")[0]
+    pair = ImagePair(*catalogue(tmp_path).components()["component"][:2])
     products = PairProductStore(cfg)
     saved = products.save(pair, result(pair))
     producer_hash = saved.producer_implementation_sha256
@@ -201,7 +203,7 @@ def test_run_bound_schema_2_products_are_refused(tmp_path):
     import hashlib
 
     cfg = config(tmp_path)
-    pair = catalogue(tmp_path).adjacent_pairs("component")[0]
+    pair = ImagePair(*catalogue(tmp_path).components()["component"][:2])
     products = PairProductStore(cfg)
     marker = products.save(pair, result(pair)).path.with_suffix(".json")
     metadata = json.loads(marker.read_text())

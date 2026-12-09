@@ -128,9 +128,6 @@ class ImageCatalogue:
             grouped.setdefault(record.component_id, []).append(record)
         return {name: tuple(values) for name, values in grouped.items()}
 
-    def adjacent_pairs(self, component_id: str) -> tuple[ImagePair, ...]:
-        images = self.components()[component_id]
-        return tuple(ImagePair(a, b) for a, b in zip(images, images[1:]))
 
 
 def load_catalogue(path: str | Path, analysis_epsg: int = 3413) -> ImageCatalogue:

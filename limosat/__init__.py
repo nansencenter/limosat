@@ -19,8 +19,6 @@ from .planning import (
     CandidatePlan,
     PlannedPair,
     build_candidate_plan,
-    plan_candidate_pairs,
-    select_overlap_probe,
 )
 from .trajectory import TrajectoryPoint, iter_global_trajectory_batches
 from .stages import RunStages
@@ -54,6 +52,4 @@ __all__ = [
     "iter_global_trajectory_batches",
     "load_catalogue",
     "load_config",
-    "plan_candidate_pairs",
-    "select_overlap_probe",
 ]
