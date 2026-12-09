@@ -60,6 +60,7 @@ import pyarrow.parquet as pq
 SCHEMA_VERSION = "1.1.0"
 CRS = "EPSG:3413"
 PRODUCT = "LiMOSAT-EfficientLoFTR"
+CHUNKS = "chunks"
 EXTENSIONS_FILE = "trajectory-extensions-qc-v1.parquet"
 COMPOSITION_MANIFEST = "composition-manifest-v1.json"
 
@@ -231,32 +232,68 @@ def _flags(table) -> np.ndarray:
 @dataclass(frozen=True)
 class Source:
     directory: Path
-    extensions: Path
-    manifest_path: Path
-    manifest: dict[str, Any]
+    extensions: tuple[Path, ...]       # the extensions tables of the chunks read, in chunk order
+    manifest_paths: tuple[Path, ...]
+    manifest: dict[str, Any]           # the first chunk's manifest (settings are the same in every chunk)
 
 
-def inspect_source(directory: Path, verify_checksum: bool = False) -> Source:
-    """Check a primary composition folder: its extensions table, manifest and (optionally) the table's checksum."""
+def inspect_source(directory: Path, verify_checksum: bool = False,
+                   window: tuple[int | None, int | None] = (None, None)) -> Source:
+    """Check a primary composition folder (``chunks/<label>/`` with an extensions table and manifest each) and choose
+    the chunks that hold extensions ending in the window. The composition must have reached the window's end: every
+    extension ending before it is written (``rows_complete_before_utc`` of the last chunk, or a last chunk that is the
+    end of the composition). The chunks' checksums are checked against their manifests if ``verify_checksum``."""
     directory = Path(directory)
-    extensions, manifest_path = directory / EXTENSIONS_FILE, directory / COMPOSITION_MANIFEST
-    if not extensions.is_file() or not manifest_path.is_file():
-        raise FileNotFoundError(f"Need {EXTENSIONS_FILE} and {COMPOSITION_MANIFEST} in {directory}")
-    manifest = json.loads(manifest_path.read_text())
-    if manifest.get("trajectory_extension_schema_version") != 1:
-        raise ValueError("unsupported trajectory extension schema version")
-    parquet = pq.ParquetFile(extensions)
-    missing = set(SOURCE_COLUMNS) - set(parquet.schema_arrow.names)
-    if missing:
-        raise ValueError(f"source lacks columns {sorted(missing)}")
-    counts = manifest.get("counts") or {}
-    if counts.get("trajectory_extensions") not in (None, parquet.metadata.num_rows):
-        raise ValueError(f"manifest says {counts.get('trajectory_extensions')} extensions, the table has {parquet.metadata.num_rows}")
-    if verify_checksum:
-        expected = ((manifest.get("products") or {}).get("trajectory_extensions") or {}).get("sha256")
-        if expected and sha256(extensions) != expected:
-            raise ValueError("extensions table checksum differs from its manifest")
-    return Source(directory, extensions, manifest_path, manifest)
+    chunk_dirs = sorted(path for path in (directory / CHUNKS).glob("[!.]*") if path.is_dir()) \
+        if (directory / CHUNKS).is_dir() else []
+    if not chunk_dirs:
+        raise FileNotFoundError(f"Need {CHUNKS}/<chunk>/{EXTENSIONS_FILE} and {COMPOSITION_MANIFEST} in {directory}")
+    chunks, previous = [], None
+    for chunk_dir in chunk_dirs:
+        extensions, manifest_path = chunk_dir / EXTENSIONS_FILE, chunk_dir / COMPOSITION_MANIFEST
+        if not extensions.is_file() or not manifest_path.is_file():
+            raise FileNotFoundError(f"Need {EXTENSIONS_FILE} and {COMPOSITION_MANIFEST} in {chunk_dir}")
+        manifest = json.loads(manifest_path.read_text())
+        if manifest.get("trajectory_extension_schema_version") != 1:
+            raise ValueError("unsupported trajectory extension schema version")
+        if manifest["chunk"]["previous_manifest_sha256"] != previous:
+            raise ValueError(f"chunk {chunk_dir.name} does not continue the chunk before it")
+        previous = sha256(manifest_path)
+        chunks.append((chunk_dir, manifest))
+    last = chunks[-1][1]["chunk"]
+    complete_before = None if last["until_utc"] is None else _parse_day(last["rows_complete_before_utc"])
+    if complete_before is not None and (window[1] is None or window[1] > complete_before):
+        raise ValueError(f"the composition is not complete to the window end: extensions ending from "
+                         f"{last['rows_complete_before_utc']} on are not written yet (compose further)")
+    chosen = []
+    for chunk_dir, manifest in chunks:
+        low, high = (_parse_day(value) for value in manifest["chunk"]["extension_end_time_utc"])
+        if low is None or window[0] is not None and high < window[0] or window[1] is not None and low >= window[1]:
+            continue
+        chosen.append((chunk_dir, manifest))
+    if not chosen:
+        raise ValueError("no extension of the composition ends in the window")
+    for chunk_dir, manifest in chosen:
+        extensions = chunk_dir / EXTENSIONS_FILE
+        parquet = pq.ParquetFile(extensions)
+        missing = set(SOURCE_COLUMNS) - set(parquet.schema_arrow.names)
+        if missing:
+            raise ValueError(f"source lacks columns {sorted(missing)}")
+        counts = manifest.get("counts") or {}
+        if counts.get("trajectory_extensions") not in (None, parquet.metadata.num_rows):
+            raise ValueError(f"manifest says {counts.get('trajectory_extensions')} extensions, the table has {parquet.metadata.num_rows}")
+        if verify_checksum:
+            expected = ((manifest.get("products") or {}).get("trajectory_extensions") or {}).get("sha256")
+            if expected and sha256(extensions) != expected:
+                raise ValueError(f"extensions table checksum differs from its manifest: {extensions}")
+    return Source(directory, tuple(path / EXTENSIONS_FILE for path, _m in chosen),
+                  tuple(path / COMPOSITION_MANIFEST for path, _m in chosen), chosen[0][1])
+
+
+def _batches(paths, batch_rows: int, columns):
+    """Record batches of the tables, in order."""
+    for path in paths:
+        yield from pq.ParquetFile(path).iter_batches(batch_size=batch_rows, columns=columns)
 
 
 # --------------------------------------------------------------------------------------------- trajectory ids
@@ -295,8 +332,7 @@ class Index:
     offset: np.ndarray         # by rank: first observation row of the trajectory
     rowsize: np.ndarray        # by rank: nlinks + 1
     links: int                 # published links
-    rejected: int              # extensions rejected by the composition (not published)
-    outside_window: int = 0    # accepted extensions that end outside the window (not published here)
+    rejected: int              # extensions in the window rejected by the composition (not published)
     window: tuple[int | None, int | None] = (None, None)   # [start, end) of the link end times, epoch ms
 
 
@@ -310,7 +346,7 @@ def _in_window(end_ms: np.ndarray, window: tuple[int | None, int | None]) -> np.
     return mask
 
 
-def index_source(extensions: Path, batch_rows: int = BATCH_ROWS,
+def index_source(extensions: tuple[Path, ...], batch_rows: int = BATCH_ROWS,
                  window: tuple[int | None, int | None] = (None, None)) -> Index:
     """Pass 1: choose the published links (accepted, in the window), then per trajectory the number of links and its first start
     time; fixes the order of the file.
@@ -319,15 +355,15 @@ def index_source(extensions: Path, batch_rows: int = BATCH_ROWS,
     if that is before the window it is carried in as a row without displacement, so every file is complete in itself and every link
     is published once."""
     keys_list, tails_list, start_list = [], [], []
-    rejected = accepted_total = 0
-    for batch in pq.ParquetFile(extensions).iter_batches(batch_size=batch_rows, columns=["trajectory_id", "start_time_utc", "end_time_utc", "accepted"]):
+    rejected = 0
+    for batch in _batches(extensions, batch_rows, ["trajectory_id", "start_time_utc", "end_time_utc", "accepted"]):
         table = pa.Table.from_batches([batch])
         if table["accepted"].null_count:
             raise ValueError("nulls in source column accepted")
         keep = _array(table["accepted"]).to_numpy(zero_copy_only=False).astype(bool)
-        rejected += int((~keep).sum())
-        accepted_total += int(keep.sum())
-        keep &= _in_window(_epoch_ms_array(table["end_time_utc"]), window)
+        in_window = _in_window(_epoch_ms_array(table["end_time_utc"]), window)
+        rejected += int((~keep & in_window).sum())
+        keep &= in_window
         keys, tails = _id_keys(table["trajectory_id"])
         keys_list.append(keys[keep]); tails_list.append(tails[keep])
         start_list.append(_epoch_ms_array(table["start_time_utc"])[keep])
@@ -338,7 +374,6 @@ def index_source(extensions: Path, batch_rows: int = BATCH_ROWS,
     if not len(keys):
         raise ValueError("no accepted extensions to publish")
     links = len(keys)
-    outside_window = accepted_total - links
     order = np.argsort(keys, kind="stable")
     keys_sorted = keys[order]
     bounds = np.r_[0, np.flatnonzero(keys_sorted[1:] != keys_sorted[:-1]) + 1]
@@ -357,7 +392,7 @@ def index_source(extensions: Path, batch_rows: int = BATCH_ROWS,
     rowsize = nlinks + 1
     offset = np.r_[0, np.cumsum(rowsize)[:-1]]
     return Index(ukeys, rank_of_ukey, ukeys[by_rank], tail_min[by_rank], nlinks, carried, first, offset, rowsize, links, rejected,
-                 outside_window, window)
+                 window)
 
 
 # --------------------------------------------------------------------------------------------- spill
@@ -376,7 +411,7 @@ def _bucket_path(directory: Path, bucket: int) -> Path:
     return directory / f"bucket_{bucket:04d}.bin"
 
 
-def spill_source(extensions: Path, index: Index, directory: Path, bucket_observations: int = BUCKET_OBSERVATIONS,
+def spill_source(extensions: tuple[Path, ...], index: Index, directory: Path, bucket_observations: int = BUCKET_OBSERVATIONS,
                  batch_rows: int = BATCH_ROWS) -> Spill:
     """Pass 2: write every observation of every trajectory to the bucket file of its trajectory."""
     directory = Path(directory)
@@ -387,7 +422,7 @@ def spill_source(extensions: Path, index: Index, directory: Path, bucket_observa
     first_emitted = np.zeros(len(index.ukeys), dtype=bool)
     observations = 0
     try:
-        for batch in pq.ParquetFile(extensions).iter_batches(batch_size=batch_rows, columns=list(SOURCE_COLUMNS)):
+        for batch in _batches(extensions, batch_rows, list(SOURCE_COLUMNS)):
             table = pa.Table.from_batches([batch])
             keep = _array(table["accepted"]).to_numpy(zero_copy_only=False).astype(bool)
             if not keep.all():
@@ -748,14 +783,14 @@ def build(source_dir: Path, output_dir: Path, release_id: str, period: str | Non
     ``window_start`` and ``window_end`` (UTC dates, half-open) select the displacements that end in the file's window; without them
     the file holds the whole composition."""
     source_dir, output_dir = Path(source_dir), Path(output_dir)
-    source = inspect_source(source_dir, verify_checksum=verify_source)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    print("pass 1: indexing trajectories", flush=True)
     window = (_parse_day(window_start), _parse_day(window_end))
     if None not in window and window[0] >= window[1]:
         raise ValueError("the window must end after it starts")
+    source = inspect_source(source_dir, verify_checksum=verify_source, window=window)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    print("pass 1: indexing trajectories", flush=True)
     index = index_source(source.extensions, batch_rows, window)
-    print(f"  {index.links:,} links published, {index.outside_window:,} outside the window (not published)", flush=True)
+    print(f"  {index.links:,} links published from {len(source.extensions)} chunks", flush=True)
     period = period or default_period(index)
     output = output_dir / f"limosat_eloftr_{period}.nc"
     temporary = output.with_suffix(".nc.tmp")
@@ -779,8 +814,7 @@ def build(source_dir: Path, output_dir: Path, release_id: str, period: str | Non
     finally:
         shutil.rmtree(spill_dir, ignore_errors=True)
     entry.update({"period": period, "file": output.name, "bytes": output.stat().st_size, "sha256": sha256(output),
-                  "links_rejected_not_published": index.rejected,
-                  "links_outside_window_not_published": index.outside_window})
+                  "links_rejected_not_published": index.rejected})
     manifest = {
         "schema_version": SCHEMA_VERSION,
         "product": PRODUCT,
@@ -803,10 +837,13 @@ def build(source_dir: Path, output_dir: Path, release_id: str, period: str | Non
     comp = source.manifest
     sidecar = output_dir.with_name(output_dir.name + ".provenance.json")
     _atomic_write(sidecar, json.dumps({
-        "release_id": release_id, "source_directory": str(source_dir), "source_extensions_sha256": (((comp.get("products") or {}).get("trajectory_extensions") or {}).get("sha256")),
-        "composition_manifest_sha256": sha256(source.manifest_path), "run_id": comp.get("run_id"), "config_sha256": comp.get("config_sha256"),
+        "release_id": release_id, "source_directory": str(source_dir), "source_chunks": [path.parent.name for path in source.extensions],
+        "source_extensions_sha256": [
+            ((json.loads(path.read_text()).get("products") or {}).get("trajectory_extensions") or {}).get("sha256")
+            for path in source.manifest_paths],
+        "composition_manifest_sha256": [sha256(path) for path in source.manifest_paths], "run_id": comp.get("run_id"), "config_sha256": comp.get("config_sha256"),
         "matching_sha256": comp.get("matching_sha256"), "qc_protocol_id": comp.get("qc_protocol_id"), "qc": comp.get("qc"),
-        "extensions_rows": (comp.get("counts") or {}).get("trajectory_extensions"),
+        "extensions_rows": sum(json.loads(path.read_text())["counts"]["trajectory_extensions"] for path in source.manifest_paths),
     }, indent=2, sort_keys=True) + "\n")
     if validate_output:
         validate(source_dir, output_dir, sample_modulus, batch_rows=batch_rows)
@@ -829,7 +866,8 @@ def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch
     manifest = json.loads((output_dir / "manifest.json").read_text())
     entry, = manifest["files"]
     release_id = manifest["release_id"]
-    source = inspect_source(source_dir)
+    window = (_parse_day(manifest["window"]["start"]), _parse_day(manifest["window"]["end"]))
+    source = inspect_source(source_dir, window=window)
     output = output_dir / entry["file"]
     if sha256(output) != entry["sha256"] or output.stat().st_size != entry["bytes"]:
         raise ValueError(f"{output.name}: checksum or size differs from the manifest")
@@ -858,7 +896,6 @@ def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch
         if np.any(step_rows == (d["quality_flags"][:] == FLAG_FILL)):
             raise ValueError(f"{output.name}: a first row has a displacement, or another row has none")
         time = np.rint(d["time"][:] * 1000).astype(np.int64)
-        window = (_parse_day(manifest["window"]["start"]), _parse_day(manifest["window"]["end"]))
         if window[0] is not None and (time[step_rows] < window[0]).any() or window[1] is not None and (time[step_rows] >= window[1]).any():
             raise ValueError(f"{output.name}: a displacement ends outside the window")
 
@@ -883,7 +920,7 @@ def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch
         # Source cross-check on the trajectories whose id key is divisible by the modulus.
         wanted = list(SOURCE_COLUMNS)
         pieces = []
-        for batch in pq.ParquetFile(source.extensions).iter_batches(batch_size=batch_rows, columns=wanted):
+        for batch in _batches(source.extensions, batch_rows, wanted):
             table = pa.Table.from_batches([batch])
             accepted = _array(table["accepted"]).to_numpy(zero_copy_only=False).astype(bool)
             key, _ = _id_keys(table["trajectory_id"])
@@ -966,7 +1003,7 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("build", "validate"):
         command = commands.add_parser(name)
         command.add_argument("--source", type=Path, required=True,
-                             help=f"primary composition folder holding {EXTENSIONS_FILE} and {COMPOSITION_MANIFEST}")
+                             help=f"primary composition folder (limosat compose), holding {CHUNKS}/<chunk>/{EXTENSIONS_FILE}")
         command.add_argument("--output-dir", type=Path, required=True)
         command.add_argument("--sample-modulus", type=int, default=50, help="check every Nth trajectory against the source (1 checks all)")
         command.add_argument("--batch-rows", type=int, default=BATCH_ROWS)

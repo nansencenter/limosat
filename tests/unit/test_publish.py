@@ -57,16 +57,21 @@ def rows():
 
 
 def write_composition(directory, records):
-    directory.mkdir(parents=True, exist_ok=True)
+    """A composition of one (last) chunk."""
+    chunk = directory / publish.CHUNKS / "end"
+    chunk.mkdir(parents=True, exist_ok=True)
+    ends = sorted(r["end_time_utc"] for r in records)
     columns = {key: [r[key] for r in records] for key in records[0]}
     schema = {k: (pa.timestamp("us", tz="UTC") if k.endswith("_utc") and k.startswith(("start", "end")) else None) for k in columns}
     arrays = {k: pa.array(v, type=schema[k]) if schema[k] else pa.array(v) for k, v in columns.items()}
     table = pa.table(arrays)
-    pq.write_table(table, directory / publish.EXTENSIONS_FILE, row_group_size=3)
+    pq.write_table(table, chunk / publish.EXTENSIONS_FILE, row_group_size=3)
     manifest = {"trajectory_extension_schema_version": 1, "counts": {"trajectory_extensions": len(records)},
                 "qc": {"configured_speed_m_per_day": 43200.0, "hard_speed_m_per_day": 60000.0, "neighbour_search_radius_m": 20000.0},
-                "run_id": "test", "config_sha256": "0" * 64}
-    (directory / publish.COMPOSITION_MANIFEST).write_text(json.dumps(manifest))
+                "run_id": "test", "config_sha256": "0" * 64,
+                "chunk": {"previous_manifest_sha256": None, "until_utc": None, "rows_complete_before_utc": None,
+                          "extension_end_time_utc": [ends[0].isoformat(), ends[-1].isoformat()]}}
+    (chunk / publish.COMPOSITION_MANIFEST).write_text(json.dumps(manifest))
     return directory
 
 
@@ -205,7 +210,8 @@ def test_windows_publish_every_link_once_and_each_file_is_complete(tmp_path):
     _, out_a, man_a = build_window(tmp_path / "a", end="2020-01-01T06:00:00")
     _, out_b, man_b = build_window(tmp_path / "b", start="2020-01-01T06:00:00")
     assert man_a["totals"]["displacements"] + man_b["totals"]["displacements"] == 8
-    assert man_a["files"][0]["links_outside_window_not_published"] == 4 and man_b["files"][0]["links_outside_window_not_published"] == 4
+    # rejected links are counted in the window they end in
+    assert man_a["files"][0]["links_rejected_not_published"] == 1 and man_b["files"][0]["links_rejected_not_published"] == 1
     _, a = read(out_a)
     _, b = read(out_b)
     try:
@@ -228,7 +234,7 @@ def test_windows_publish_every_link_once_and_each_file_is_complete(tmp_path):
 
 def test_a_window_without_links_is_refused(tmp_path):
     source = write_composition(tmp_path / "composition", rows())
-    with pytest.raises(ValueError, match="no accepted extensions"):
+    with pytest.raises(ValueError, match="no extension of the composition ends in the window"):
         publish.build(source, tmp_path / "release", "test_v1", tmp_dir=tmp_path / "spill", validate_output=False,
                       window_start="2021-01-01")
     with pytest.raises(ValueError, match="end after it starts"):
