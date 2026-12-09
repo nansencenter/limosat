@@ -222,7 +222,10 @@ through MPS) -> primary-compose (CPU). `STOP_AFTER=primary-pairs` stops after
 matching; `--start-at primary-compose` later composes with the then-current
 checkout. Stage submissions are logged in `control/chain.log`.
 
-For a restart under a changed configuration choose a new `run_id` and
+A run database records the configuration and code hashes it was prepared with and
+refuses a different checkout, so finish a run with the checkout that prepared it, or
+prepare a new run against the same shared pair store to reuse its compatible pair
+products. For a restart under a changed configuration choose a new `run_id` and
 database/output path; reusing a `run_id` with a different resolved configuration is
 rejected. With a shared pair store, the new run reuses every pair whose matching
 fingerprint is unchanged. Configuration files written by earlier versions still load when their removed

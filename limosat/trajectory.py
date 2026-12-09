@@ -8,7 +8,6 @@ from bisect import bisect_right
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from functools import lru_cache
 from datetime import datetime, timezone
 from collections.abc import Callable, Iterator
 from typing import Sequence
@@ -113,7 +112,6 @@ class _Continuation:
     selected_matches: float
     support_radius_m: float
     maximum_residual_m: float
-    edge: FieldEdge | None = None
 
 
 @dataclass(frozen=True)
@@ -186,25 +184,25 @@ def _valid_targets(values: PairSamples, source_positions, target_validity) -> Pa
 
 
 def _choose(
-    samples: Sequence[tuple[int, datetime, PairSamples, FieldEdge | None]],
+    samples: Sequence[tuple[int, datetime, PairSamples]],
     excluded: set[str] | frozenset[str] = frozenset(),
 ) -> dict[str, _Continuation]:
-    """The best supported continuation per track over the incoming pairs: the largest
-    ``_continuation_key`` (most recent source, most matches, smallest residual, smallest
-    support radius, then pair ID), computed on arrays."""
+    """The best supported continuation per track over the incoming pairs: most recent source,
+    then most matches, smallest residual, smallest support radius, then the lexicographically
+    smaller pair ID."""
     used = [item for item in samples if item[2].identities]
     if not used:
         return {}
-    identities = np.concatenate([np.asarray(values.identities, dtype=object) for _s, _t, values, _e in used])
-    which = np.concatenate([np.full(len(values.identities), k) for k, (_s, _t, values, _e) in enumerate(used)])
-    row = np.concatenate([np.arange(len(values.identities)) for _s, _t, values, _e in used])
+    identities = np.concatenate([np.asarray(values.identities, dtype=object) for _s, _t, values in used])
+    which = np.concatenate([np.full(len(values.identities), k) for k, (_s, _t, values) in enumerate(used)])
+    row = np.concatenate([np.arange(len(values.identities)) for _s, _t, values in used])
     time_key = np.array([item[1].timestamp() for item in used])[which]
-    # _reverse_text orders pair IDs so that the lexicographically smaller one wins.
-    pair_rank = {pair_id: -order for order, pair_id in enumerate(sorted({values.pair_id for _s, _t, values, _e in used}))}
-    pair_key = np.array([pair_rank[values.pair_id] for _s, _t, values, _e in used])[which]
-    selected = np.concatenate([values.selected_matches for _s, _t, values, _e in used])
-    residual = np.concatenate([values.maximum_residual_m for _s, _t, values, _e in used])
-    radius = np.concatenate([values.support_radius_m for _s, _t, values, _e in used])
+    # Ranked so that the lexicographically smaller pair ID wins.
+    pair_rank = {pair_id: -order for order, pair_id in enumerate(sorted({values.pair_id for _s, _t, values in used}))}
+    pair_key = np.array([pair_rank[values.pair_id] for _s, _t, values in used])[which]
+    selected = np.concatenate([values.selected_matches for _s, _t, values in used])
+    residual = np.concatenate([values.maximum_residual_m for _s, _t, values in used])
+    radius = np.concatenate([values.support_radius_m for _s, _t, values in used])
     residual_key = np.where(np.isfinite(residual), -residual, -np.inf)
     radius_key = np.where(np.isfinite(radius), -radius, -np.inf)
     order = np.lexsort((pair_key, radius_key, residual_key, selected, time_key))
@@ -217,7 +215,7 @@ def _choose(
         identity = identities[index]
         if identity in excluded:
             continue
-        source_step, source_time, values, edge = used[which[index]]
+        source_step, source_time, values = used[which[index]]
         k = row[index]
         chosen[identity] = _Continuation(
             source_step, values.pair_id, source_time,
@@ -225,7 +223,6 @@ def _choose(
             float(values.selected_matches[k]),
             float(values.support_radius_m[k]),
             float(values.maximum_residual_m[k]),
-            edge,
         )
     return chosen
 
@@ -257,7 +254,7 @@ def iter_global_trajectory_batches(
     ]
     yield from compose_batches(specs, images, trajectory_config, nodes=nodes, submit=submit,
                                target_validity_factory=target_validity_factory,
-                               seed_filter_factory=seed_filter_factory, edges=by_id)
+                               seed_filter_factory=seed_filter_factory)
 
 
 class _Done:
@@ -279,7 +276,6 @@ def compose_batches(
     submit: Callable[[str, tuple[str, ...], np.ndarray, int], object],
     target_validity_factory: TargetValidityFactory | None = None,
     seed_filter_factory: SeedFilterFactory | None = None,
-    edges: dict[str, FieldEdge] | None = None,
 ) -> Iterator[TrajectoryBatch]:
     """Yield deterministic points and direct extensions for each image.
 
@@ -341,6 +337,10 @@ def compose_batches(
     for source, target, _spec in indexed:
         last_use[source] = max(last_use.get(source, target), target)
         longest = max(longest, (ordered_images[target].time_utc - ordered_images[source].time_utc).total_seconds())
+    # Each source image's positions are cleared once its last outgoing pair's target is done.
+    sources_done: dict[int, list[int]] = {}
+    for source, target in last_use.items():
+        sources_done.setdefault(target, []).append(source)
     # Rows are held until no later observation can replace them: for the longest pair (past a dead
     # end a trajectory goes back to an earlier observation).
     image_seconds = np.array([image.time_utc.timestamp() for image in ordered_images])
@@ -361,8 +361,7 @@ def compose_batches(
                     validity_ahead[ahead] = validity_pool.submit(target_validity_factory, ordered_images[ahead])
         if step:
             samples = [
-                (source_step, spec.source_time_utc, pending.pop(spec.pair_id).result(),
-                 edges.get(spec.pair_id) if edges else None)
+                (source_step, spec.source_time_utc, pending.pop(spec.pair_id).result())
                 for source_step, _target_step, spec in incoming_by_target.get(step, ())
             ]
             # One path per trajectory: continue from the latest observation (or replace it).
@@ -370,17 +369,16 @@ def compose_batches(
             samples = [
                 (source_step, source_time,
                  _latest_only(values, source_step, latest_step, latest_source, observed_steps, dead_end,
-                              image_seconds, image_seconds[step]),
-                 edge)
-                for source_step, source_time, values, edge in samples
+                              image_seconds, image_seconds[step]))
+                for source_step, source_time, values in samples
             ]
             ahead = validity_ahead.pop(step, None)
-            if target_validity_factory is not None and any(values.identities for _s, _t, values, _e in samples):
+            if target_validity_factory is not None and any(values.identities for _s, _t, values in samples):
                 target_validity = ahead.result() if ahead is not None else target_validity_factory(image)
                 samples = [
                     (source_step, source_time,
-                     _valid_targets(values, positions[source_step], target_validity), edge)
-                    for source_step, source_time, values, edge in samples
+                     _valid_targets(values, positions[source_step], target_validity))
+                    for source_step, source_time, values in samples
                 ]
             chosen = _choose(samples)
             for identity in sorted(chosen):
@@ -480,9 +478,8 @@ def compose_batches(
 
         for _source_step, _target_step, spec in incoming_by_target.get(step, ()):
             outgoing_samples.pop(spec.pair_id, None)
-        for source_step, target_step in tuple(last_use.items()):
-            if target_step == step:
-                positions[source_step].clear()
+        for source_step in sources_done.pop(step, ()):
+            positions[source_step].clear()
         if step not in last_use:
             positions[step].clear()
     while held:
@@ -499,23 +496,6 @@ def trajectory_id(seed_image_id: str, xy_m: np.ndarray) -> str:
     xy = np.asarray(xy_m, dtype=np.float64)
     encoded = f"{seed_image_id}|{xy[0]:.3f}|{xy[1]:.3f}".encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:20]
-
-
-def _continuation_key(candidate: _Continuation) -> tuple:
-    residual = candidate.maximum_residual_m
-    radius = candidate.support_radius_m
-    return (
-        candidate.source_time_utc,
-        candidate.selected_matches,
-        -residual if np.isfinite(residual) else -np.inf,
-        -radius if np.isfinite(radius) else -np.inf,
-        _reverse_text(candidate.pair_id),
-    )
-
-
-@lru_cache(maxsize=65536)
-def _reverse_text(value: str) -> tuple[int, ...]:
-    return tuple(-ord(character) for character in value)
 
 
 def _utc(value: datetime, name: str) -> datetime:

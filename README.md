@@ -52,7 +52,8 @@ limosat run config.yaml      # = prepare, pairs, compose
 limosat status config.yaml
 ```
 
-or the same stages separately, for example on a scheduler:
+or the same stages separately, for example on a scheduler. Stitching writes the pass
+catalogue the run uses, so `catalogue` in `config.yaml` names `PASSES.json`:
 
 ```bash
 limosat stitch-passes config.yaml FRAMES.json PASS_DIR PASSES.json   # frames -> passes

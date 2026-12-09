@@ -26,5 +26,5 @@ def _supported_continuations(
             continue
         queries = np.vstack([positions[source_step][identity] for identity in eligible])
         samples.append((source_step, edge.field.source_time_utc,
-                        sample_edge(edge, eligible, queries, field_config, target_validity), edge))
+                        sample_edge(edge, eligible, queries, field_config, target_validity)))
     return _choose(samples)

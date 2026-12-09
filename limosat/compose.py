@@ -29,7 +29,6 @@ from .trajectory import PairSpec, TrajectoryPoint, _Done, compose_batches, sampl
 COMPOSITION_SCHEMA_VERSION = 1
 TRAJECTORY_POINT_SCHEMA_VERSION = 1
 TRAJECTORY_EXTENSION_SCHEMA_VERSION = 1
-TARGET_PIXEL_VALIDITY_POLICY = "same_pass_raster_bounds_and_band2_lt2"
 
 
 def compose_primary(
@@ -174,7 +173,7 @@ def compose_primary(
         "trajectory_point_schema_version": TRAJECTORY_POINT_SCHEMA_VERSION,
         "trajectory_extension_schema_version": TRAJECTORY_EXTENSION_SCHEMA_VERSION,
         "qc_protocol_id": QC_PROTOCOL_ID,
-        "target_pixel_validity": TARGET_PIXEL_VALIDITY_POLICY,
+        "target_pixel_validity": f"same_pass_raster_bounds_and_band2_lt{config.matcher.scene_mask_invalid_from}",
         # Gaps are implied by primary pairs, not stored (see iter_global_trajectory_batches).
         "gap_rows": "derived",
         "run_id": config.run_id,
