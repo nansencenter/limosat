@@ -10,17 +10,23 @@ Open water uses daily University of Bremen AMSR2 ASI sea-ice concentration in
 percent, either GeoTIFF (``<root>/<YYYY>/<mon>/asi-AMSR2-<grid>-<YYYYMMDD>-v5.4.tif``,
 values above 100 are land or missing) or single-variable NetCDF
 (``<root>/<YYYY>/...v5.4.nc``, NaN where missing), nearest cell in the file's own CRS, with an
-optional coarser fallback product for missing days. A position is open water
+optional coarser fallback product for missing days, then the nearest day within
+three days (logged). A position is open water
 only where a value exists and is below the threshold; missing values keep it.
 """
 
 from __future__ import annotations
 
-from datetime import datetime
+import logging
+from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+
+from .tile_gates import ANCILLARY_FALLBACK_DAYS, nearest_day_offsets
+
+LOGGER = logging.getLogger(__name__)
 
 
 class LandMask:
@@ -65,9 +71,10 @@ class AsiConcentration:
 
     def __init__(self, roots: tuple[tuple[str, str], ...]) -> None:
         self.roots = tuple((Path(root), grid) for root, grid in roots)
-        self._cache: dict[str, tuple | None] = {}
+        self._cache: dict[str, tuple] = {}
+        self.substituted_days: dict[str, int] = {}
 
-    def _path(self, day: datetime) -> str | None:
+    def _file(self, day: datetime) -> str | None:
         for root, grid in self.roots:
             name = f"asi-AMSR2-{grid}-{day:%Y%m%d}-v5.4"
             tif = root / f"{day:%Y}" / day.strftime("%b").lower() / f"{name}.tif"
@@ -78,18 +85,34 @@ class AsiConcentration:
                 return str(netcdf)
         return None
 
+    def _path(self, day: datetime) -> str:
+        """The file of ``day``, else of the nearest day within ``ANCILLARY_FALLBACK_DAYS``
+        (logged and counted in ``substituted_days``). Nothing in reach is an error: a missing
+        day would silently switch the open-water gate off for every image of that day."""
+        for offset in nearest_day_offsets(ANCILLARY_FALLBACK_DAYS):
+            path = self._file(day + timedelta(days=offset))
+            if path is not None:
+                if offset and f"{day:%Y-%m-%d}" not in self.substituted_days:
+                    self.substituted_days[f"{day:%Y-%m-%d}"] = offset
+                    LOGGER.warning("AMSR2 ASI for %s missing: using %s (%+d days)", f"{day:%Y-%m-%d}", path, offset)
+                return path
+        raise FileNotFoundError(
+            f"no ASI concentration file within {ANCILLARY_FALLBACK_DAYS} days of {day:%Y-%m-%d} "
+            f"under {[str(r) for r, _g in self.roots]}"
+        )
+
+    def file_for(self, day: datetime) -> str:
+        return self._path(day)
+
     def _day(self, day: datetime):
         key = f"{day:%Y%m%d}"
         if key not in self._cache:
             import rasterio
             from pyproj import Transformer
 
-            path = self._path(day)
-            self._cache[key] = None
-            if path is not None:
-                with rasterio.open(path) as source:
-                    to_grid = Transformer.from_crs(3413, source.crs, always_xy=True).transform
-                    self._cache[key] = (to_grid, source.transform, source.read(1).astype(np.float32))
+            with rasterio.open(self._path(day)) as source:
+                to_grid = Transformer.from_crs(3413, source.crs, always_xy=True).transform
+                self._cache[key] = (to_grid, source.transform, source.read(1).astype(np.float32))
             if len(self._cache) > 16:
                 self._cache.pop(next(iter(self._cache)))
         return self._cache[key]
@@ -97,10 +120,7 @@ class AsiConcentration:
     def sample(self, x_m, y_m, day: datetime) -> np.ndarray:
         x = np.asarray(x_m, dtype=np.float64)
         out = np.full(x.shape, np.nan, dtype=np.float32)
-        grid = self._day(day)
-        if grid is None:
-            return out
-        to_grid, transform, values = grid
+        to_grid, transform, values = self._day(day)
         gx, gy = to_grid(x, np.asarray(y_m, dtype=np.float64))
         col = np.floor((np.asarray(gx) - transform.c) / transform.a).astype(np.int64)
         row = np.floor((np.asarray(gy) - transform.f) / transform.e).astype(np.int64)

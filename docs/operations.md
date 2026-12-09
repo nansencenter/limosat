@@ -39,6 +39,16 @@ are as exact as with frames. On Olivia the chain's first stage stitches the
 window's frames (see Running); `prepare_chain_olivia.py --frames` matches the
 frames as they are.
 
+## Missing inputs
+
+`limosat prepare` checks every scene file, and an OSI SAF SIC and AMSR2 ASI
+file for every acquisition day, before planning, and reports everything
+missing at once. A missing SIC or ASI day is replaced by the nearest day
+within three days; the replacement is logged, recorded in the pair
+diagnostics (`source_sic_status` / `target_sic_status` `nearest_day_+N`) and
+in the prepare and compose results. Beyond three days the run stops. Nothing
+is skipped silently.
+
 ## Planning: next observation
 
 Candidate image pairs are frozen deterministically before inference. Defaults

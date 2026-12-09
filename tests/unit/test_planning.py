@@ -75,7 +75,8 @@ def test_equal_time_sources_remain_competing_primary_pairs():
     } == {"a__target", "b__target"}
 
 
-def test_missing_footprints_do_not_restore_component_boundaries():
+def test_a_scene_without_footprint_or_file_is_refused():
+    """A missing scene must stop planning: skipping it would plan (and cache) a period without it."""
     catalogue = ImageCatalogue(
         [
             ImageRecord("a", Path("/tmp/missing-a.tif"), START, "former-a"),
@@ -88,10 +89,8 @@ def test_missing_footprints_do_not_restore_component_boundaries():
         ]
     )
 
-    planned = plan_candidate_pairs(catalogue, _routing())
-
-    assert [item.pair.pair_id for item in planned] == ["a__b"]
-    assert planned[0].overlap_fraction is None
+    with pytest.raises(FileNotFoundError, match="missing-a.tif"):
+        plan_candidate_pairs(catalogue, _routing())
 
 
 def test_candidate_plan_requires_fractional_and_absolute_overlap():

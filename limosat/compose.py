@@ -220,7 +220,15 @@ def compose_primary(
         "trajectory_points": str(points_path),
         "trajectory_extensions": str(extensions_path),
         "counts": manifest["counts"],
+        # Missing AMSR2 ASI days replaced by a nearby day (also logged as warnings).
+        "asi_substituted_days": _asi_substituted_days(config),
     }
+
+
+def _asi_substituted_days(config: RunConfig) -> dict[str, int]:
+    gate = surface_gate(config)
+    concentration = None if gate is None else gate.concentration
+    return {} if concentration is None else dict(concentration.substituted_days)
 
 
 class _RecyclingPool:

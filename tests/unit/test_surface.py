@@ -115,3 +115,18 @@ def test_scene_land_mask_can_be_left_to_the_land_raster(tmp_path):
     with_land = replace(base, surface=SurfaceConfig(land_raster="land.npz"),
                         matcher=replace(base.matcher, scene_mask_invalid_from=3))
     assert with_land.to_dict()["matcher"]["scene_mask_invalid_from"] == 3
+
+
+def test_a_missing_asi_day_uses_the_nearest_day_within_three_else_is_an_error(tmp_path):
+    """Without the day's file the open-water gate would silently be off for that day."""
+    import pytest
+
+    from limosat.surface import AsiConcentration
+
+    (tmp_path / "2020" / "mar").mkdir(parents=True)
+    (tmp_path / "2020" / "mar" / "asi-AMSR2-n3125-20200305-v5.4.tif").write_bytes(b"")
+    concentration = AsiConcentration(((str(tmp_path), "n3125"),))
+    assert concentration.file_for(datetime(2020, 3, 3)).endswith("20200305-v5.4.tif")
+    assert concentration.substituted_days == {"2020-03-03": 2}
+    with pytest.raises(FileNotFoundError, match="2020-03-01"):
+        concentration.file_for(datetime(2020, 3, 1))
