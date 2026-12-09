@@ -23,6 +23,22 @@ group pair computation, but it is not a scientific trajectory boundary.
 Parcels can continue through measured image pairs whose images carry different
 component labels.
 
+### Stitched acquisition passes
+
+The matched images are acquisition passes, not frames. `limosat stitch-passes
+CONFIG FRAMES OUTPUT_DIRECTORY PASS_CATALOGUE` joins the frames of each
+platform and absolute orbit into one two-band GeoTIFF in the analysis CRS,
+resampled onto the analysis pixel lattice with the matcher's own sampling;
+where frames overlap, the earlier frame is kept. Frame seams therefore no
+longer cut matching tiles.
+
+The pass catalogue gives each pass its first frame's start as the image time
+and lists every frame with its footprint and time (`frames`). A position takes
+the time of the first frame covering it, so trajectory point and link times
+are as exact as with frames. On Olivia the chain's first stage stitches the
+window's frames (see Running); `prepare_chain_olivia.py --frames` matches the
+frames as they are.
+
 ## Planning: next observation
 
 Candidate image pairs are frozen deterministically before inference. Defaults
@@ -189,7 +205,9 @@ RUN_ROOT=ROOT DATA_BINDS=... scripts/submit_chain_olivia.sh
 ```
 
 The prepare script writes the production configuration (`run_config` in the
-script). The chain is prepare (CPU: plan, run database, scene checksums) ->
+script). The chain is stitch (CPU: frames into acquisition passes under
+`work/passes`, pass catalogue `control/catalogue.json`; skipped with `--frames`) ->
+prepare (CPU: plan, run database, scene checksums) ->
 primary-pairs (GPU array, `PROCESSES_PER_GPU` matcher processes per GPU sharing it
 through MPS) -> primary-compose (CPU). `STOP_AFTER=primary-pairs` stops after
 matching; `--start-at primary-compose` later composes with the then-current

@@ -280,6 +280,8 @@ def parser():
         help="shared primary pair-product store (keyed by matching fingerprint); "
         "archived to NIRD with scripts/sync_pair_store_nird.sh",
     )
+    result.add_argument("--frames", action="store_true",
+                        help="match the catalogue's frames as they are instead of stitched acquisition passes")
     result.add_argument("--no-pair-store", action="store_true",
                         help="keep primary pair products inside the run")
     return result
@@ -303,9 +305,12 @@ def main(argv=None):
         arguments.sic_root, tuple(sic_days(arguments.start, arguments.stop)),
         download=arguments.download_sic,
     )
+    # Frames are stitched into acquisition passes by the chain's first stage (limosat
+    # stitch-passes), which writes the pass catalogue the run uses; --frames runs on frames.
     catalogue = run_root / "control" / "catalogue.json"
+    frames = catalogue if arguments.frames else run_root / "control" / "frames.json"
     catalogue_summary = prepare_catalogue(
-        arguments.source_catalogue, arguments.scene_root, catalogue,
+        arguments.source_catalogue, arguments.scene_root, frames,
         arguments.start, arguments.stop,
         expected_source_sha256=arguments.expected_source_sha256,
         expected_images=arguments.expected_images,
@@ -319,6 +324,7 @@ def main(argv=None):
         "window_utc": [arguments.start.isoformat(), arguments.stop.isoformat()],
         "config": str(config_path),
         "config_sha256": file_sha256(config_path),
+        "image_unit": "frames" if arguments.frames else "stitched passes",
         "sic_checksums": sic_checksums,
         "asi_coverage": asi_coverage(arguments.asi_root, arguments.asi_grid, arguments.start, arguments.stop),
         "data_binds": sorted({

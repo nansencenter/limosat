@@ -1,0 +1,150 @@
+"""Stitch consecutive Sentinel-1 frames of one acquisition pass into one image.
+
+Frames of the same platform and absolute orbit are resampled onto the analysis grid's pixel
+lattice (pixel centres at ``(i + 0.5) * pixel_size_m`` in x and ``-(j + 0.5) * pixel_size_m``
+in y) with the pipeline's own resampling (``imagery.north_up_patch``) and joined; where frames
+overlap the earlier frame is kept. The pass image is a two-band GeoTIFF in the analysis CRS:
+band 1 the grayscale image, band 2 the validity mask (0 valid, 255 invalid).
+
+The pass catalogue lists each pass with its first frame's start as the image time and, for
+every frame, its footprint and time, so each position keeps the time of the frame its pixels
+came from (``ImageRecord.time_at``). Frame seams no longer cut the matching tiles.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+from shapely.geometry import mapping
+from shapely.ops import unary_union
+
+from .catalog import ImageRecord, load_catalogue
+from .imagery import north_up_patch, projected_footprint
+
+BLOCK_PX = 1024
+_SCENE = re.compile(r"^(S1[A-D])_(EW_GRD._1S..)_(\d{8}T\d{6})_(\d{8}T\d{6})_(\d{6})_([0-9A-F]{6})_")
+
+
+def pass_groups(records: list[ImageRecord]) -> list[list[ImageRecord]]:
+    """Frames grouped by platform and absolute orbit, each group in time order."""
+    groups: dict[tuple[str, int], list[ImageRecord]] = {}
+    for record in records:
+        if record.platform is None or record.absolute_orbit is None:
+            raise ValueError(f"{record.image_id}: platform and absolute orbit are needed to stitch passes")
+        groups.setdefault((record.platform, record.absolute_orbit), []).append(record)
+    return [sorted(group, key=lambda r: (r.time_utc, r.image_id)) for _key, group in sorted(groups.items())]
+
+
+def pass_id(frames: list[ImageRecord]) -> str:
+    """``<platform>_<product>_<first start>_<last stop>_<orbit>_<datatake>_PASS<frames>``."""
+    first, last = _SCENE.match(frames[0].image_id), _SCENE.match(frames[-1].image_id)
+    if first is None or last is None:
+        raise ValueError(f"not a Sentinel-1 scene name: {frames[0].image_id} / {frames[-1].image_id}")
+    return (f"{first.group(1)}_{first.group(2)}_{first.group(3)}_{last.group(4)}_"
+            f"{first.group(5)}_{first.group(6)}_PASS{len(frames):02d}")
+
+
+def stitch_pass(paths: list[str], destination: str | Path, *, pixel_size_m: float, analysis_epsg: int,
+                transform_grid_spacing_px: int, invalid_from: int) -> tuple[list, float]:
+    """Write the pass image; return the frame footprints and the valid share."""
+    import rasterio
+    from rasterio.transform import Affine
+
+    footprints = [projected_footprint(path, analysis_epsg) for path in paths]
+    minx, miny, maxx, maxy = unary_union(footprints).bounds
+    size = pixel_size_m * BLOCK_PX
+    block_col0, block_col1 = math.floor(minx / size), math.floor(maxx / size)
+    block_row0, block_row1 = math.floor(-maxy / size), math.floor(-miny / size)
+    height = (block_row1 - block_row0 + 1) * BLOCK_PX
+    width = (block_col1 - block_col0 + 1) * BLOCK_PX
+    image = np.zeros((height, width), np.uint8)
+    valid = np.zeros((height, width), bool)
+    for path, footprint in zip(paths, footprints):
+        fx0, fy0, fx1, fy1 = footprint.bounds
+        for block_row in range(math.floor(-fy1 / size), math.floor(-fy0 / size) + 1):
+            for block_col in range(math.floor(fx0 / size), math.floor(fx1 / size) + 1):
+                centre = ((block_col + 0.5) * size, -(block_row + 0.5) * size)
+                patch, patch_valid = north_up_patch(path, centre, BLOCK_PX, pixel_size_m, analysis_epsg,
+                                                    transform_grid_spacing_px, invalid_from)
+                if not patch_valid.any():
+                    continue
+                row, col = (block_row - block_row0) * BLOCK_PX, (block_col - block_col0) * BLOCK_PX
+                into_image = image[row:row + BLOCK_PX, col:col + BLOCK_PX]
+                into_valid = valid[row:row + BLOCK_PX, col:col + BLOCK_PX]
+                fill = patch_valid & ~into_valid  # earlier frames are kept
+                into_image[fill] = patch[fill]
+                into_valid[fill] = True
+    rows, cols = np.flatnonzero(valid.any(1)), np.flatnonzero(valid.any(0))
+    if not len(rows):
+        raise ValueError(f"no valid pixels in the frames of {destination}")
+    r0, r1, c0, c1 = rows[0], rows[-1] + 1, cols[0], cols[-1] + 1
+    image, valid = image[r0:r1, c0:c1], valid[r0:r1, c0:c1]
+    col0, row0 = block_col0 * BLOCK_PX + c0, block_row0 * BLOCK_PX + r0
+    # Integer pixel coordinates fall on lattice pixel centres.
+    transform = Affine(pixel_size_m, 0.0, (col0 + 0.5) * pixel_size_m, 0.0, -pixel_size_m,
+                       -(row0 + 0.5) * pixel_size_m)
+    temporary = f"{destination}.tmp"
+    with rasterio.open(temporary, "w", driver="GTiff", width=image.shape[1], height=image.shape[0], count=2,
+                       dtype="uint8", crs=f"EPSG:{analysis_epsg}", transform=transform, tiled=True,
+                       blockxsize=512, blockysize=512, compress="deflate", BIGTIFF="IF_SAFER") as dataset:
+        dataset.write(image, 1)
+        dataset.write(np.where(valid, 0, 255).astype(np.uint8), 2)
+    os.replace(temporary, destination)
+    return footprints, float(valid.mean())
+
+
+def _stitch(arguments):
+    paths, destination, options = arguments
+    return stitch_pass(paths, destination, **options)
+
+
+def stitch_catalogue(config, frame_catalogue: str | Path, output_directory: str | Path,
+                     pass_catalogue: str | Path, workers: int = 1) -> dict:
+    """Stitch every pass of a frame catalogue and write the pass catalogue (GeoJSON, analysis CRS)."""
+    matcher = config.matcher
+    options = dict(pixel_size_m=matcher.pixel_size_m, analysis_epsg=config.analysis_epsg,
+                   transform_grid_spacing_px=matcher.transform_grid_spacing_px,
+                   invalid_from=matcher.scene_mask_invalid_from)
+    frames = load_catalogue(frame_catalogue, config.analysis_epsg).records
+    missing = [str(record.path) for record in frames if not Path(record.path).is_file()]
+    if missing:
+        raise FileNotFoundError(f"{len(missing)} frame files missing, e.g. {missing[0]}")
+    output_directory = Path(output_directory)
+    output_directory.mkdir(parents=True, exist_ok=True)
+    groups = pass_groups(list(frames))
+    jobs = [([str(r.path) for r in group], output_directory / f"{pass_id(group)}.tiff", options)
+            for group in groups]
+    features = []
+    with ProcessPoolExecutor(max(1, workers)) as executor:
+        for group, (_paths, destination, _options), (footprints, _share) in zip(
+                groups, jobs, executor.map(_stitch, jobs)):
+            identifier = pass_id(group)
+            features.append({
+                "type": "Feature",
+                "id": identifier,
+                "geometry": mapping(unary_union(footprints).buffer(0)),
+                "properties": {
+                    "image_id": identifier,
+                    "filepath": str(destination),
+                    "datetime": group[0].time_utc.isoformat(),
+                    "platform": group[0].platform,
+                    "absolute_orbit": group[0].absolute_orbit,
+                    "frames": [{"scene_id": record.image_id, "time_utc": record.time_utc.isoformat(),
+                                "footprint": mapping(footprint)}
+                               for record, footprint in zip(group, footprints)],
+                },
+            })
+    features.sort(key=lambda feature: (feature["properties"]["datetime"], feature["id"]))
+    document = {"type": "FeatureCollection",
+                "crs": {"type": "name", "properties": {"name": f"EPSG:{config.analysis_epsg}"}},
+                "features": features}
+    temporary = Path(f"{pass_catalogue}.tmp")
+    temporary.write_text(json.dumps(document), encoding="utf-8")
+    os.replace(temporary, pass_catalogue)
+    return {"frames": len(frames), "passes": len(features), "pass_catalogue": str(pass_catalogue)}
