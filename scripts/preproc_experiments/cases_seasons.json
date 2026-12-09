@@ -1,0 +1,17 @@
+{
+ "windows": {
+  "jun": ["2020-06-15", "2020-06-22"],
+  "jul": ["2020-07-13", "2020-07-20"],
+  "sep": ["2020-09-14", "2020-09-21"],
+  "oct": ["2020-10-12", "2020-10-19"]
+ },
+ "note": "Step 1 of the trained-adapter plan (9 Dec 2026): committed fixmix (per-frame arm fixmix_pf) vs vae across the seasons. One week per month in 2020: Jun melt onset, Jul advanced melt, Sep minimum / freeze-up, Oct freeze-up. Same AOIs as cases.json; AOIs without raw frames on Vega in a window are dropped after frame selection.",
+ "aois": [
+  {"id": "P1-fram", "kind": "MIZ + coastal shear (East Greenland)", "centre_km": [700, -950], "size_km": 400, "windows": ["jun", "jul", "sep", "oct"]},
+  {"id": "P2-beaufort-shear", "kind": "shear zone (Beaufort / Banks Island)", "centre_km": [-1750, 0], "size_km": 400, "windows": ["jun", "jul", "sep", "oct"]},
+  {"id": "P3-beaufort-pack", "kind": "pack that is good in winter, poor in summer", "centre_km": [-1050, 100], "size_km": 400, "windows": ["jun", "jul", "sep", "oct"]},
+  {"id": "P4-nansen-barents", "kind": "MIZ + high deformation (winter), melt pack near the ice edge (summer)", "centre_km": [900, -100], "size_km": 400, "windows": ["jun", "jul", "sep", "oct"]},
+  {"id": "R1-pacific-pack", "kind": "Pacific-side pack", "centre_km": [-550, 400], "size_km": 400, "windows": ["jun", "jul", "sep", "oct"]},
+  {"id": "R2-north-greenland-pack", "kind": "thick pack north of Greenland", "centre_km": [0, -450], "size_km": 400, "windows": ["jun", "jul", "sep", "oct"]}
+ ]
+}

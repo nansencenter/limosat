@@ -36,7 +36,14 @@ from pathlib import Path
 import numpy as np
 
 ARMS = ("vae", "vae_hvtex", "hh", "hh_ia", "hh_ia_noclahe", "hh_ia_lee", "hvtex_ia")
-OPTIONAL_ARMS = ("hv", "hvden_ia", "hh_grad", "hhhv_snr", "hh_ia_ml", "hvtex_ia_noclahe")
+OPTIONAL_ARMS = ("hv", "hvden_ia", "hh_grad", "hhhv_snr", "hh_ia_ml", "hvtex_ia_noclahe", "fixmix_pf")
+# fixmix_pf (9 Dec 2026): the committed HH+HV recipe, per frame. Best T3 setting fus_nogate_gauss1_tile160 (8 Dec),
+# which was rendered per stitched pass; here every step runs on the frame before export:
+#   IA-corrected HH dB (clipped -33..-5) and IA-corrected texture-denoised HV dB (clipped -40..-16, no-data = -40),
+#   each smoothed with a valid-pixel-normalised Gaussian (sigma 1 px = 80 m), scaled to 0..1 on those fixed ranges,
+#   blended with a fixed HV weight 0.5 everywhere (no SNR gate), uint8, CLAHE clip 2 on ~160 px tiles.
+FIXMIX = dict(hv_weight=0.5, sigma_px=1.0, clahe_clip=2.0, clahe_tile_px=160,
+              hh_range=(-33.0, -5.0), hv_range=(-40.0, -16.0))
 # Summer arms (8 Dec 2026). hh_grad: magnitude of the gradient of Lee-filtered, smoothed, IA-corrected HH dB, sqrt-scaled - edges of
 # floes and leads without absolute brightness, so a melt-freeze change of backscatter level or contrast sign between
 # the two dates does not change the image (dropped after the smoke test: speckle still dominates in melt).
@@ -99,6 +106,29 @@ def _db_uint8(db: np.ndarray, lo: float, hi: float, clahe=None) -> np.ndarray:
     scaled = np.where(np.isfinite(db), (db - lo) * 255.0 / (hi - lo), 0.0)
     image = np.clip(scaled, 0, 255).astype(np.uint8)
     return image if clahe is None else clahe.apply(image)
+
+
+def _fixmix(hh_ia_db: np.ndarray, hv_ia_db: np.ndarray, valid: np.ndarray, cv2) -> np.ndarray:
+    """The fixmix image (see FIXMIX) from IA-corrected HH and HV dB on one frame; 0 outside valid."""
+    from scipy import ndimage as ndi
+    f = FIXMIX
+    (lo_h, hi_h), (lo_v, hi_v) = f["hh_range"], f["hv_range"]
+    hh = np.clip(np.nan_to_num(hh_ia_db, nan=lo_h), lo_h, hi_h)
+    hv = np.clip(np.nan_to_num(hv_ia_db, nan=lo_v), lo_v, hi_v)
+    w = valid.astype(np.float32)
+    den = np.maximum(ndi.gaussian_filter(w, f["sigma_px"]), 1e-6)
+
+    def smooth(x):
+        return ndi.gaussian_filter(np.where(valid, x, 0.0).astype(np.float32), f["sigma_px"]) / den
+
+    a = np.clip((smooth(hh) - lo_h) / (hi_h - lo_h), 0, 1)
+    b = np.clip((smooth(hv) - lo_v) / (hi_v - lo_v), 0, 1)
+    x = (1.0 - f["hv_weight"]) * a + f["hv_weight"] * b
+    image = np.where(valid, np.clip(x * 255.0, 0, 255), 0).astype(np.uint8)
+    rows, cols = image.shape
+    grid = (max(1, round(cols / f["clahe_tile_px"])), max(1, round(rows / f["clahe_tile_px"])))
+    image = cv2.createCLAHE(clipLimit=f["clahe_clip"], tileGridSize=grid).apply(image)
+    return np.where(valid, image, 0).astype(np.uint8)
 
 
 def _patch_s1denoise_scalloping():
@@ -165,7 +195,7 @@ def process(task):
         hvtex = None
         steps = {"read_calibrate_s": time.time() - start}
         t_step = time.time()
-        if {"vae_hvtex", "hvtex_ia", "hhhv_snr", "hvtex_ia_noclahe"} & set(arms):
+        if {"vae_hvtex", "hvtex_ia", "hhhv_snr", "hvtex_ia_noclahe", "fixmix_pf"} & set(arms):
             Sentinel1Image = pp._load_s1denoise_class()
             _patch_s1denoise_scalloping()
             image = Sentinel1Image(frame)
@@ -223,6 +253,13 @@ def process(task):
                     g = ndi.gaussian_gradient_magnitude(filled.astype(np.float32), GRAD_SIGMA_PX)
                     g = np.where(ok, np.sqrt(np.clip(g / GRAD_FULL_DB_PER_PX, 0.0, 1.0)), np.nan)
                     images[arm] = _db_uint8(g, 0.0, 1.0, None)
+                    steps[f"arm_{arm}_s"] = time.time() - t_arm
+                    continue
+                elif arm == "fixmix_pf":
+                    slope = slopes["hvtex_fitted"] if np.isfinite(slopes["hvtex_fitted"]) else 0.0
+                    images[arm] = _fixmix(hh_db - hh_slope * (ia - IA_REFERENCE_DEG),
+                                          _db(hvtex) - slope * (ia - IA_REFERENCE_DEG),
+                                          np.isfinite(hh_db), pp.cv2)
                     steps[f"arm_{arm}_s"] = time.time() - t_arm
                     continue
                 elif arm == "hhhv_snr":
