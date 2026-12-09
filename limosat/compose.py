@@ -156,13 +156,13 @@ def _compose_chunk(config, output, images, products, qc, fingerprint, carried, u
     # those up to hold after it has every pair leaving the chunk, as a plan of the whole catalogue does.
     low = 0 if start is None else bisect_left(times, start)
     high = len(images) if until is None else bisect_right(times, until + hold)
-    if until is not None and (low >= len(images) or bisect_left(times, until) <= low):
-        raise ValueError(f"no image to compose between {start} and {until}")
-    window = ImageCatalogue(images[low:high])
-    check_inputs(config, window)
-    plan = run_plan(config, window)
-    primary = tuple(item for item in plan.pairs if item.selection == "primary"
-                    and (until is None or item.pair.source.time_utc < until))
+    primary = ()
+    if high > low:          # a chunk without images (an acquisition gap) only carries the state on
+        window = ImageCatalogue(images[low:high])
+        check_inputs(config, window)
+        plan = run_plan(config, window)
+        primary = tuple(item for item in plan.pairs if item.selection == "primary"
+                        and (until is None or item.pair.source.time_utc < until))
     missing = products.missing([item.pair for item in primary])
     if missing:
         raise FileNotFoundError(f"{len(missing)} of {len(primary)} primary pair products of the chunk are missing, "
