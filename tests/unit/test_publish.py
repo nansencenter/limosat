@@ -19,7 +19,7 @@ def tid(n: int) -> str:
 
 
 def link(trajectory, source_scene, target_scene, source_hours, target_hours, x0, y0, x1, y1, *, accepted=True,
-         exceeds=False, local=False, matches=12.0):
+         local=False, matches=12.0):
     elapsed = int((target_hours - source_hours) * 3600)
     dx, dy = x1 - x0, y1 - y0
     return {
@@ -31,8 +31,8 @@ def link(trajectory, source_scene, target_scene, source_hours, target_hours, x0,
         "target_state": "observed", "target_position_basis": "primary_pair_field", "selected_matches": matches,
         "support_radius_m": 1200.5, "maximum_residual_m": 80.25, "local_neighbour_count": 24, "local_support_radius_m": 1.0,
         "local_median_dx_m": 0.0, "local_median_dy_m": 0.0, "local_residual_m": 0.0, "local_robust_z": 0.0,
-        "exceeds_configured_speed": exceeds, "hard_speed_reject": not accepted, "local_neighbour_review": local,
-        "qc_status": "accept" if accepted and not (exceeds or local) else ("review" if accepted else "reject"),
+        "speed_reject": not accepted, "local_neighbour_review": local,
+        "qc_status": "accept" if accepted and not local else ("review" if accepted else "reject"),
         "qc_reasons": "", "accepted": accepted,
     }
 
@@ -41,7 +41,7 @@ def rows():
     return [
         # trajectory 5: R (0 h, scene 0) -> a1 (2 h) -> a2 (5 h) -> a3 (8 h) -> b1 (30 h)
         link(5, 0, 1, 0, 2, 1000.0, 2000.0, 1500.0, 2100.0),
-        link(5, 1, 2, 2, 5, 1500.0, 2100.0, 1900.0, 2300.0, exceeds=True),
+        link(5, 1, 2, 2, 5, 1500.0, 2100.0, 1900.0, 2300.0),
         link(5, 2, 3, 5, 8, 1900.0, 2300.0, 2200.0, 2500.0),
         link(5, 3, 4, 8, 30, 2200.0, 2500.0, 5000.0, 2600.0, local=True),
         # trajectory 2: starts earlier, one review link
@@ -63,8 +63,8 @@ def write_composition(directory, records):
     arrays = {k: pa.array(v, type=schema[k]) if schema[k] else pa.array(v) for k, v in columns.items()}
     table = pa.table(arrays)
     pq.write_table(table, directory / publish.EXTENSIONS_FILE, row_group_size=3)
-    manifest = {"trajectory_extension_schema_version": 1, "counts": {"trajectory_extensions": len(records)},
-                "qc": {"configured_speed_m_per_day": 43200.0, "hard_speed_m_per_day": 60000.0, "neighbour_search_radius_m": 20000.0},
+    manifest = {"trajectory_extension_schema_version": 2, "counts": {"trajectory_extensions": len(records)},
+                "qc": {"maximum_speed_m_per_day": 43200.0, "neighbour_search_radius_m": 20000.0},
                 "run_id": "test", "config_sha256": "0" * 64}
     (directory / publish.COMPOSITION_MANIFEST).write_text(json.dumps(manifest))
     return directory
@@ -121,10 +121,10 @@ def test_flags_scenes_and_missing_values(tmp_path):
     try:
         flags = ds["quality_flags"][:]
         offset = np.r_[0, np.cumsum(ds["rowsize"][:])]
-        assert list(ds["quality_flags"].flag_masks) == [1, 2]
-        assert flags[offset[0]] == 255 and flags[offset[0] + 1] == 2        # trajectory 2: local review
-        assert flags[offset[1] + 2] == 1                                      # trajectory 5, link to a2: exceeds configured speed
-        assert flags[offset[1] + 4] == 2                                      # link to b1: local review
+        assert list(np.atleast_1d(ds["quality_flags"].flag_masks)) == [1]
+        assert flags[offset[0]] == 255 and flags[offset[0] + 1] == 1        # trajectory 2: local review
+        assert flags[offset[1] + 2] == 0                                      # trajectory 5, link to a2: no flag
+        assert flags[offset[1] + 4] == 1                                      # link to b1: local review
         assert flags[offset[2] + 1] == 0
         ds.set_auto_chartostring(False)
         chars = np.ascontiguousarray(ds["scene_name"][:])
@@ -161,7 +161,7 @@ def test_validation_detects_a_modified_value(tmp_path):
 
 
 @pytest.mark.parametrize("bad", [
-    link(5, 1, 2, 2, 5, 1501.0, 2100.0, 1900.0, 2300.0, exceeds=True),    # starts 1 m away from a1
+    link(5, 1, 2, 2, 5, 1501.0, 2100.0, 1900.0, 2300.0),    # starts 1 m away from a1
     link(5, 2, 4, 5, 30, 1900.0, 2300.0, 5000.0, 2600.0, local=True),     # b1 from a2, not from a3: a tree
 ])
 def test_a_displacement_that_does_not_start_at_the_previous_observation_stops_the_build(tmp_path, bad):
@@ -213,7 +213,7 @@ def test_windows_publish_every_link_once_and_each_file_is_complete(tmp_path):
         # file B: trajectory 5 starts with a2 (5 h), carried in; its links to a3 and b1 follow
         assert list(b["rowsize"][:]) == [3, 3] and b.carried_in_observations == 2
         assert list(b["point_index"][:][:3]) == [0, 1, 2]
-        assert list(b["quality_flags"][:][:3]) == [255, 0, 2]
+        assert list(b["quality_flags"][:][:3]) == [255, 0, 1]
         assert np.isnan(b["dx_m"][:][0]) and b["time"][:][0] == (T0 + timedelta(hours=5)).timestamp()
         # trajectory 9 starts before the window at 5 h: one carried-in row, then 8 h and 30 h
         assert list(b["time"][:][3:6]) == [(T0 + timedelta(hours=h)).timestamp() for h in (5, 8, 30)]

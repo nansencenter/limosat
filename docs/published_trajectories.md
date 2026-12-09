@@ -1,7 +1,7 @@
 # Published trajectory dataset (EfficientLoFTR)
 
 `limosat.publish` converts a primary composition (`limosat compose`, see [composition](composition.md)) into the public
-LiMOSAT-EfficientLoFTR trajectory dataset (schema 1): one CF-1.8 trajectory file in NetCDF4 for a window of the composition (the whole composition, for example January to April 2020, or
+LiMOSAT-EfficientLoFTR trajectory dataset (schema 1.2): one CF-1.8 trajectory file in NetCDF4 for a window of the composition (the whole composition, for example January to April 2020, or
 one year of a longer one), with a `manifest.json`. The format deliberately follows the public release of the ORB pipeline
 (`limosat.publish` on the `olivia` branch, schema 2): the same dimensions, ordering, naming, compression, global attributes, manifest
 and build/validate commands, so that users and readers handle both alike. The observation variables differ because the pipelines
@@ -106,10 +106,9 @@ days; use `time - time[previous row]` with `dx_m`, `dy_m` for a velocity, or `sp
 
 ### Quality flags
 
-`quality_flags` is a bit mask on each displacement: bit 0 `EXCEEDS_CONFIGURED_SPEED` (the speed is above the speed the matcher is
-configured for, 43,200 m/day in production) and bit 1 `LOCAL_NEIGHBOUR_REVIEW` (the displacement differs strongly from the other
-displacements between the same two scenes within 20 km). Both are review flags: the displacement is published. Since December 2026 the composition rejects displacements above the
-matcher speed, so they are not published and bit 0 is no longer set; files from earlier compositions may carry it.
+`quality_flags` is a bit mask on each displacement: bit 0 `LOCAL_NEIGHBOUR_REVIEW` (the displacement differs strongly
+from the other displacements between the same two scenes within 20 km). It is a review flag: the displacement is published.
+Displacements faster than the matcher's maximum speed (43,200 m/day in production) are not published.
 Flags never split trajectories.
 
 ## Reader example

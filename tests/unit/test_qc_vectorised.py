@@ -43,7 +43,7 @@ def _reference(xy, uv, config):
 
 
 def test_vectorised_local_diagnostics_match_reference():
-    config = ExtensionQCConfig(configured_speed_m_per_day=43200.0, hard_speed_m_per_day=60000.0)
+    config = ExtensionQCConfig(maximum_speed_m_per_day=43200.0)
     rng = np.random.default_rng(3)
     for count in (3, 9, 40, 400):
         # Clustered and sparse points so neighbour counts vary, including below the minimum.
