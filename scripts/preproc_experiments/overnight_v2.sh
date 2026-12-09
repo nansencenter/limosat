@@ -32,7 +32,7 @@ done
 
 clone() {  # RUN_FROM RUN_TO CKPT: same catalogue (same images), new matcher checkpoint
   local from=$EXP/runs/$1 to=$EXP/runs/$2
-  mkdir -p "$to/control"
+  mkdir -p "$to/control" "$to/logs"
   for f in catalogue.json scene-checksums.json config.json; do sed "s#/runs/$1/#/runs/$2/#g; s#\"$1\"#\"$2\"#g" \
     "$from/control/$f" > "$to/control/$f"; done
   "$LIMOSAT_PY" - "$to/control/config.json" "$3" <<'EOF'
