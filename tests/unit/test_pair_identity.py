@@ -35,8 +35,8 @@ MATCHING_MODULES = (
     "efficientloftr.py", "field.py", "imagery.py", "models.py", "pairs.py",
     "routing.py", "surface.py", "tile_gates.py",
 )
-# a2398b6e: a missing SIC file falls back to the nearest day within three (recorded), else is an error; products unchanged where the file exists.
-MATCHING_MODULES_SHA256 = "f9d09a3b7f36a632e7fd88a2716c9b36e5b559d51c1cc34ffc6b4e9cc5e26463"
+# da0b3454 (on stitched passes): a missing SIC file falls back to the nearest day within three (recorded), else is an error; products unchanged where the file exists.
+MATCHING_MODULES_SHA256 = "da0b3454e4043a67d191b4e6c4144d9621862cf104bedc6a6eef787f5d26b382"
 
 
 def test_every_configuration_setting_is_classified_for_pair_identity():
