@@ -3,13 +3,34 @@ mean over pairs), paired difference with 95 % bootstrap CI over pairs, share of 
 Second block (--coherent): the same for neighbour-coherent coverage, counting only estimates that agree with the median
 of their own arm's estimates at the 8 neighbouring grid nodes (>= 3 neighbours, within max(500 m, 25 % of that median)).
 Isolated or inconsistent estimates (seen in the marginal ice zone for both inputs) then do not count as gains.
+Land nodes (>= 1 km inland, OSM raster) are excluded from both measures (9 Dec).
 Usage (rank5 env): python step1_score.py [--ref vae] [--arm fixmix_pf] [--windows aug,jun,...] [--coherent]"""
 import argparse, json, os
 from pathlib import Path
 
 import numpy as np
 
-from paired_ci import coverage
+LAND = None
+
+
+def _land(xy):
+    global LAND
+    if LAND is None:
+        L = np.load("/Data/sat/seachu/auxdata/land_osm_3413_1km.npz")
+        LAND = (L["inland_km"], float(L["x0"]), float(L["y1"]), float(L["res"]))
+    ik, x0, y1, res = LAND
+    c = ((xy[:, 0] - x0) / res).astype(int); r = ((y1 - xy[:, 1]) / res).astype(int)
+    return ik[r, c] >= 1.0
+
+
+def coverage(run):
+    """Share of field nodes with an estimate per pair; land nodes (>= 1 km inland, OSM) excluded."""
+    out = {}
+    for m in (EXP / "runs" / run / "work/pair-products/primary").glob("*.json"):
+        d = np.load(m.with_suffix(".npz"))
+        sea = ~_land(d["source_xy_m"])
+        out[json.loads(m.read_text())["pair_id"]] = float(d["available"][sea].mean()) if sea.any() else 0.0
+    return out
 
 EXP = Path(os.environ.get("EXP", "/Home/seachu/eloftr-preproc-exp"))
 MIN_NEIGHBOURS, ABS_M, REL = 3, 500.0, 0.25
@@ -31,7 +52,8 @@ def coherent_share(npz):
     err = np.hypot(*(dp - med).T)
     tol = np.maximum(ABS_M, REL * np.hypot(*med.T))
     good = ok & (count >= MIN_NEIGHBOURS) & (err <= tol)
-    return float(good.mean())
+    sea = ~_land(d["source_xy_m"])
+    return float(good[sea].mean()) if sea.any() else 0.0
 
 
 def coherent(run):
@@ -71,9 +93,9 @@ def main():
     p.add_argument("--coherent", action="store_true")
     a = p.parse_args()
     rng = np.random.default_rng(0)
-    table(a, coverage, "coverage (all estimates)", rng)
+    table(a, coverage, "coverage (all estimates; land nodes excluded)", rng)
     if a.coherent:
-        table(a, coherent, "neighbour-coherent coverage", rng)
+        table(a, coherent, "neighbour-coherent coverage (land nodes excluded)", rng)
 
 
 if __name__ == "__main__":
