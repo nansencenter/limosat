@@ -99,6 +99,8 @@ def _settings():
     out["t7smax"] = dict(t7=0.5, mode="max", a="hh_gauss1_tile160", b="hv_gauss1_tile160")
     out["adapter_init"] = dict(prerendered=True)   # train_adapter.py render: untrained 0.5/0.5 adapter
     out["adapter_v1"] = dict(prerendered=True)     # trained adapter
+    out["adapter_init1"] = dict(prerendered=True)  # ADAPTER_SET=1: untrained mix of the best blend's sigma-1 channels
+    out["adapter_v2"] = dict(prerendered=True)     # trained on those channels
     out["ref_hh_ia"] = dict(ref="hh_ia")
     out["ref_hhhv_snr"] = dict(ref="hhhv_snr")
     out["ref_vae"] = dict(ref="vae")              # current production input, same pairs and harness
