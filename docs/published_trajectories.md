@@ -37,17 +37,16 @@ checksums, run id, configuration hash, QC protocol) is written next to, not insi
 python -m limosat.publish validate --source ... --output-dir ... --sample-modulus 50
 ```
 
-`validate` re-checks the checksum, global attributes, the layout (`rowsize` total, unique ids, `point_index`, `source_point_index`,
-start-time order, time order within a trajectory, `time_start`/`time_end`, flag masks) and the manifest counts, and compares every
-Nth trajectory (default 50, 1 checks all) with the source extensions: positions, displacement values, match statistics, flags,
-scenes and the observation each displacement starts at (with a chain rule it first chooses the chain of each sampled trajectory
-again from all its links).
+`validate` re-checks the checksum, global attributes, the layout (`rowsize` total, unique ids, `point_index`, start-time order,
+time order within a trajectory, `time_start`/`time_end`, flag masks) and the manifest counts, and compares every Nth trajectory
+(default 50, 1 checks all) with the source extensions: positions, displacement values, match statistics, flags, scenes and the
+previous observation, where each displacement starts.
 
 ### Memory and disk
 
 The extensions table is far larger than memory (about 175 million rows for January to April 2020), so `build` works in three streaming
-passes. Pass 1 reads the trajectory id, start and end time and `accepted` flag, chooses the chain of every trajectory (`select_chain`)
-and builds the trajectory index (6 GB peak for the 175 million links of January to April 2020, about 10 minutes). Pass 2 reads every column and spills
+passes. Pass 1 reads the trajectory id, start and end time and `accepted` flag and builds the trajectory index (6 GB peak for the
+175 million links of January to April 2020, about 10 minutes). Pass 2 reads every column and spills
 the observations to bucket files, each holding whole trajectories (77 bytes per observation, so about 14 GB for 182 million
 observations). Pass 3 sorts one bucket at a time in memory (`--bucket-observations`, default 20 million, about 3 GB) and writes it
 into the file. The output is about 50 bytes per observation (9 GB for January to April 2020). Plan for the scratch space on a
@@ -63,11 +62,11 @@ A file is a CF *trajectory* featureType in the contiguous ragged array represent
   order (`point_index`, 0 at the first observation), so a date window reads as a few contiguous runs and one trajectory is a slice;
 - `trajectory_id` (`cf_role`; the composition's 20 hexadecimal digits as a character array, see below), `time_start`, `time_end` on the trajectory dimension;
 - on the observation dimension: `time` (float64 seconds since 1970-01-01), `lat`/`lon` (WGS 84, computed from the positions),
-  `x_m`/`y_m` (EPSG:3413 metres, grid mapping `crs`), `point_index`, `source_point_index`, `dx_m`, `dy_m`, `speed_m_per_day`,
+  `x_m`/`y_m` (EPSG:3413 metres, grid mapping `crs`), `point_index`, `dx_m`, `dy_m`, `speed_m_per_day`,
   `selected_matches`, `support_radius_m`, `maximum_residual_m`, `quality_flags` (`flag_masks`/`flag_meanings`), `scene_index`;
 - `scene_name(scene)`: the Sentinel-1 product name of every scene that holds an observation, looked up with `scene_index`;
-- the displacement variables describe the step from the observation `source_point_index` and are missing (`_FillValue`: NaN, -1
-  for `source_point_index`, 255 for `quality_flags`) on a trajectory's first observation.
+- the displacement variables describe the step from the previous observation of the trajectory and are missing (`_FillValue`:
+  NaN, 255 for `quality_flags`) on a trajectory's first observation.
 
 Nothing is rounded or packed: times, positions and displacements are the internal float64 numbers, the three match statistics a
 float32 of the internal float64, and compression is lossless (zlib level 4 with shuffle, 65,536-observation chunks). The global
@@ -85,12 +84,11 @@ refuses a file in which two identifiers share their first 16 digits but not the 
 ### Windows (one file per year)
 
 A file holds the displacements that **end** in its window (`--window-start`, `--window-end`, UTC, half-open), so every displacement
-is published in exactly one file and there is no overlap and no ownership flag. Where a displacement starts before the window, its
-source observation is **carried in** as a row without displacement (all displacement variables missing, `quality_flags` 255, `time`
-before `window_start`), so every file is complete in itself: a trajectory that continues from the previous year starts with its last
-observation(s) of that year, and `source_point_index` and `point_index` refer to rows of this file. A trajectory can start with more
-than one such row, because in the tree a displacement may start at an older observation. Nothing is needed from the previous year to
-build a year, so years can be built in any order, or rebuilt alone.
+is published in exactly one file and there is no overlap and no ownership flag. Where a trajectory's first displacement in the window
+starts before it, that observation is **carried in** as its first row, without displacement (all displacement variables missing,
+`quality_flags` 255, `time` before `window_start`), so every file is complete in itself: a trajectory that continues from the
+previous year starts with its last observation of that year. Nothing is needed from the previous year to build a year, so years can
+be built in any order, or rebuilt alone.
 
 To join files, join on `trajectory_id` and keep one row per (`trajectory_id`, `time`), the one with a displacement where there are two
 (a carried-in observation also appears, with its displacement, in the file where it ended). A seed whose first displacement ends in
@@ -98,27 +96,13 @@ the next window is published only as a carried-in row of that file. `time_covera
 observations; the global attributes `window_start`, `window_end` (`none` if open) and `carried_in_observations` describe the window,
 and the manifest counts the displacements left out because they end outside it.
 
-### Observations, gaps and the tree
+### Observations and gaps
 
 An observation is one feature position on one scene. A trajectory is created at a seed point and continues through the scene pairs
-that support it; it has no observation on a scene that no pair from its position reaches with support, and it may continue later
-through another pair. So the time step between consecutive observations varies, from the 98 minutes of two neighbouring passes to
-days.
-
-**The tree (default).** The composition stores a trajectory as a tree. A new scene is reached through the best supported pair from an
-observation of the trajectory, preferring the most recent source image; when no pair leads from the latest observation to the new
-scene (a pair between two scenes about 50 minutes apart is never planned, the minimum is 1 hour), the new observation continues
-from an older one, and the observation that was skipped keeps no continuation (a side observation). In January to April 2020, 14.7%
-of the links end in such a side observation, and in 2.8% of the observations two continuations both go on. **The release publishes
-the whole tree.** `source_point_index` gives the `point_index` of the observation each displacement starts at (`point_index - 1` in a
-simple chain, about 81% of the links in the January 2020 test month; smaller otherwise). Always use it, with the time difference
-`time - time[source]`, to get a velocity.
-
-**Chains (option, not the default).** `--chain-rule latest` (or `deepest`) publishes one chain per trajectory instead: the path from
-the first observation to the trajectory's latest observation (`select_chain`; `deepest` takes the one with the most links above it
-and keeps 0.5 percentage points more links, but can end a trajectory before its latest observation). Every displacement then starts at
-the previous row. It drops 19.6% of the 174.5 million links of January to April 2020 (14.7% side observations and 4.9% that belong
-to branches abandoned at a fork, with their descendants), counted in the manifest (`links_off_chain_not_published`).
+from its latest observation that support it, so it is one path in time and every displacement starts at the previous row. It has no
+observation on a scene that no pair from its latest observation reaches with support, and it may continue later through another pair
+from that observation. So the time step between consecutive observations varies, from the 98 minutes of two neighbouring passes to
+days; use `time - time[previous row]` with `dx_m`, `dy_m` for a velocity, or `speed_m_per_day`.
 
 ### Quality flags
 

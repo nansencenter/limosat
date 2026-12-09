@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 from bisect import bisect_right
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
@@ -282,9 +283,10 @@ def compose_batches(
 ) -> Iterator[TrajectoryBatch]:
     """Yield deterministic points and direct extensions for each image.
 
-    At each image a trajectory continues from its most recent position through the best
-    supported incoming primary pair field. Gaps are not stored: a trajectory simply has
-    no row on an image that a pair from its last position reaches without supporting it.
+    At each image a trajectory continues from its latest observation (past a dead end, from an
+    earlier one, dropping the later ones), so it is one path in time. Gaps are not stored: a
+    trajectory simply has no row on an image that a pair from its latest observation reaches
+    without supporting it.
 
     Pair fields are not held here. Once an image is complete (continuations and
     new seeds), each pair leaving it is handed to ``submit(pair_id, identities, queries,
@@ -321,16 +323,28 @@ def compose_batches(
     positions: list[dict[str, np.ndarray]] = [dict() for _ in ordered_images]
     pending: dict[str, object] = {}
     identities: set[str] = set()
-    observations: dict[str, int] = {}
-    latest_only = trajectory_config.continue_from_latest_only
-    # The image of each trajectory's latest position (predicted occupancy, latest-only continuation).
+    # The image of each trajectory's latest position.
     latest_step: dict[str, int] = {}
+    # The image each trajectory's latest observation was reached from.
+    latest_source: dict[str, int] = {}
     # Pairs leaving finished images, until their target: source step, target step, the
     # identities and positions they were sampled at, and (once read) the supported ones.
     outgoing_samples: dict[str, list] = {}
+    # Finished images whose rows are not yielded yet: (step, points, extensions).
+    held: deque[tuple[int, list, list]] = deque()
+    # Trajectories whose observation on a held image was replaced: step -> identities.
+    dropped: dict[int, set[str]] = {}
+    # The images each trajectory is observed on, within hold_seconds.
+    observed_steps: dict[str, list[int]] = {}
     last_use: dict[int, int] = {}
+    longest = 0.0
     for source, target, _spec in indexed:
         last_use[source] = max(last_use.get(source, target), target)
+        longest = max(longest, (ordered_images[target].time_utc - ordered_images[source].time_utc).total_seconds())
+    # Rows are held until no later observation can replace them: for the longest pair (past a dead
+    # end a trajectory goes back to an earlier observation).
+    image_seconds = np.array([image.time_utc.timestamp() for image in ordered_images])
+    hold_seconds = max(_SAME_VISIT_SECONDS, longest)
 
     # Target validity reads the target scene's rasters: build it ahead on threads.
     validity_pool = ThreadPoolExecutor(4) if target_validity_factory is not None else None
@@ -351,6 +365,15 @@ def compose_batches(
                  edges.get(spec.pair_id) if edges else None)
                 for source_step, _target_step, spec in incoming_by_target.get(step, ())
             ]
+            # One path per trajectory: continue from the latest observation (or replace it).
+            dead_end = _DeadEnds(outgoing_by_source, outgoing_samples, latest_step, step)
+            samples = [
+                (source_step, source_time,
+                 _latest_only(values, source_step, latest_step, latest_source, observed_steps, dead_end,
+                              image_seconds, image_seconds[step]),
+                 edge)
+                for source_step, source_time, values, edge in samples
+            ]
             ahead = validity_ahead.pop(step, None)
             if target_validity_factory is not None and any(values.identities for _s, _t, values, _e in samples):
                 target_validity = ahead.result() if ahead is not None else target_validity_factory(image)
@@ -359,18 +382,24 @@ def compose_batches(
                      _valid_targets(values, positions[source_step], target_validity), edge)
                     for source_step, source_time, values, edge in samples
                 ]
-            if latest_only:
-                samples = [
-                    (source_step, source_time, _latest_only(values, source_step, latest_step), edge)
-                    for source_step, source_time, values, edge in samples
-                ]
             chosen = _choose(samples)
             for identity in sorted(chosen):
                 continuation = chosen[identity]
+                earlier = latest_step.get(identity)
+                if earlier is not None and earlier != continuation.source_step:
+                    # The trajectory continues from an earlier observation: its observations after
+                    # that one (a visit under an hour ago, or a dead end) are replaced.
+                    steps = observed_steps[identity]
+                    for later in [k for k in steps if k > continuation.source_step]:
+                        _withdraw(held, dropped, later, identity)
+                        positions[later].pop(identity, None)
+                    observed_steps[identity] = [k for k in steps if k <= continuation.source_step]
                 source_xy = positions[continuation.source_step][identity]
                 xy = source_xy + continuation.displacement_m
                 positions[step][identity] = xy
                 latest_step[identity] = step
+                latest_source[identity] = continuation.source_step
+                _observed(observed_steps, identity, step, ordered_images, hold_seconds)
                 points.append(
                     _point(
                         identity,
@@ -405,8 +434,6 @@ def compose_batches(
                     )
                 )
 
-        for point in points:
-            observations[point.trajectory_id] = observations.get(point.trajectory_id, 0) + 1
         if trajectory_config.add_as_coverage_enters:
             candidates = _outgoing_points(outgoing_by_source.get(step, ()), nodes)
             if seed_filter_factory is not None and len(candidates):
@@ -430,7 +457,7 @@ def compose_batches(
                 identities.add(identity)
                 positions[step][identity] = xy
                 latest_step[identity] = step
-                observations[identity] = 1
+                _observed(observed_steps, identity, step, ordered_images, hold_seconds)
                 points.append(
                     _point(identity, image, "created", "seed_grid", xy, None)
                 )
@@ -445,18 +472,12 @@ def compose_batches(
                 pending[spec.pair_id] = submit(spec.pair_id, identities_here, queries, target_step)
                 outgoing_samples[spec.pair_id] = [step, target_step, identities_here, queries,
                                                   pending[spec.pair_id]]
-        yield TrajectoryBatch(
-            points=tuple(sorted(points, key=lambda point: point.trajectory_id)),
-            extensions=tuple(
-                sorted(
-                    extensions,
-                    key=lambda extension: (
-                        extension.trajectory_id,
-                        extension.pair_id,
-                    ),
-                )
-            ),
-        )
+        held.append((step, points, extensions))
+        # Hold an image's rows until a later observation can no longer replace them.
+        while held and (image.time_utc - ordered_images[held[0][0]].time_utc).total_seconds() > hold_seconds:
+            held_step, held_points, held_extensions = held.popleft()
+            yield _batch(held_points, held_extensions, dropped.pop(held_step, ()))
+
         for _source_step, _target_step, spec in incoming_by_target.get(step, ()):
             outgoing_samples.pop(spec.pair_id, None)
         for source_step, target_step in tuple(last_use.items()):
@@ -464,6 +485,9 @@ def compose_batches(
                 positions[source_step].clear()
         if step not in last_use:
             positions[step].clear()
+    while held:
+        held_step, held_points, held_extensions = held.popleft()
+        yield _batch(held_points, held_extensions, dropped.pop(held_step, ()))
     if validity_pool is not None:
         validity_pool.shutdown(wait=False, cancel_futures=True)
 
@@ -555,13 +579,7 @@ def _predicted_positions(outgoing_samples, step, ordered_images, latest_step, cu
         source_step, target_step, identities, queries, _future = entry
         if target_step <= step or source_step >= step or not len(identities):
             continue
-        if entry[4] is not None and not isinstance(entry[4], tuple):
-            values = entry[4].result()
-            index = np.searchsorted(np.asarray(identities), np.asarray(values.identities)) \
-                if values.identities else np.empty(0, dtype=int)
-            entry[4] = (np.asarray(values.identities), queries[index] if len(index) else np.empty((0, 2)),
-                        values.displacement_m)
-        ids, start, displacement = entry[4]
+        ids, start, displacement = _resolved(entry)
         if not len(ids):
             continue
         source_time = ordered_images[source_step].time_utc
@@ -578,17 +596,97 @@ def _predicted_positions(outgoing_samples, step, ordered_images, latest_step, cu
     return np.vstack(kept)
 
 
-def _latest_only(values: PairSamples, source_step: int, latest_step: dict[str, int]) -> PairSamples:
-    """The samples of trajectories whose latest position is on the pair's source image."""
+# Pairs shorter than this are never planned (routing.candidate_minimum_elapsed_hours), so two
+# observations of a trajectory closer in time cannot be linked to each other.
+_SAME_VISIT_SECONDS = 3_600.0
+
+
+def _resolved(entry):
+    """An outgoing-pair entry's supported samples: (identities, start positions, displacements)."""
+    if not isinstance(entry[4], tuple):
+        _source, _target, identities, queries, future = entry
+        values = future.result()
+        index = np.searchsorted(np.asarray(identities), np.asarray(values.identities)) \
+            if values.identities else np.empty(0, dtype=int)
+        entry[4] = (np.asarray(values.identities), queries[index] if len(index) else np.empty((0, 2)),
+                    values.displacement_m)
+    return entry[4]
+
+
+class _DeadEnds:
+    """Whether a trajectory's latest observation has no pair left to continue it: none of the pairs
+    from its image to an image after ``step`` supports it."""
+
+    def __init__(self, outgoing_by_source, outgoing_samples, latest_step, step):
+        self.outgoing_by_source, self.outgoing_samples = outgoing_by_source, outgoing_samples
+        self.latest_step, self.step, self.continued = latest_step, step, {}
+
+    def __call__(self, identity: str) -> bool:
+        latest = self.latest_step[identity]
+        continued = self.continued.get(latest)
+        if continued is None:
+            # Everything a pair from that image to a later one supports.
+            continued = set()
+            for _source, target, spec in self.outgoing_by_source.get(latest, ()):
+                entry = self.outgoing_samples.get(spec.pair_id)
+                if target > self.step and entry is not None:
+                    continued.update(_resolved(entry)[0].tolist())
+            self.continued[latest] = continued
+        return identity not in continued
+
+
+def _observed(observed_steps, identity, step, ordered_images, hold_seconds) -> None:
+    """Record an observation; forget those older than rows are held."""
+    steps = observed_steps.setdefault(identity, [])
+    steps.append(step)
+    now = ordered_images[step].time_utc
+    while steps and (now - ordered_images[steps[0]].time_utc).total_seconds() > hold_seconds:
+        steps.pop(0)
+
+
+def _latest_only(values: PairSamples, source_step: int, latest_step: dict[str, int],
+                 latest_source: dict[str, int], observed_steps, dead_end, image_seconds, now_seconds) -> PairSamples:
+    """The samples that continue a trajectory from its latest observation or replace observations
+    after the pair's source: the latest observation is less than an hour before now and was reached
+    from the same source image, or it is a dead end (no pair continues it) and the source is an
+    earlier observation of the trajectory."""
     if not values.identities:
         return values
-    keep = np.array([latest_step.get(identity) == source_step for identity in values.identities])
+    ids = values.identities
+    latest = np.fromiter((latest_step.get(identity, -1) for identity in ids), dtype=np.int64, count=len(ids))
+    keep = latest == source_step
+    if not keep.all():
+        # Only trajectories seen after the pair's source can be replaced from it.
+        for k in np.flatnonzero(~keep & (latest > source_step)):
+            identity = ids[k]
+            if latest_source.get(identity) == source_step and \
+                    now_seconds - image_seconds[latest[k]] < _SAME_VISIT_SECONDS:
+                keep[k] = True
+            elif source_step in observed_steps.get(identity, ()) and dead_end(identity):
+                keep[k] = True
     if keep.all():
         return values
     return PairSamples(
-        values.pair_id, tuple(np.asarray(values.identities, dtype=object)[keep]),
+        values.pair_id, tuple(np.asarray(ids, dtype=object)[keep]),
         values.displacement_m[keep], values.selected_matches[keep], values.support_radius_m[keep],
         values.maximum_residual_m[keep], values.product,
+    )
+
+
+def _withdraw(held, dropped, step: int, identity: str) -> None:
+    """Mark a trajectory's observation (and the extension ending there) on a held image as replaced."""
+    if not held or step < held[0][0]:
+        raise RuntimeError(f"observation to replace was already written: {identity} on image {step}")
+    dropped.setdefault(step, set()).add(identity)
+
+
+def _batch(points, extensions, dropped=()) -> "TrajectoryBatch":
+    if dropped:
+        points = [point for point in points if point.trajectory_id not in dropped]
+        extensions = [extension for extension in extensions if extension.trajectory_id not in dropped]
+    return TrajectoryBatch(
+        points=tuple(sorted(points, key=lambda point: point.trajectory_id)),
+        extensions=tuple(sorted(extensions, key=lambda extension: (extension.trajectory_id, extension.pair_id))),
     )
 
 
