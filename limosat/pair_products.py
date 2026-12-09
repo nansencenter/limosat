@@ -302,6 +302,10 @@ class PairProductStore:
             producer_implementation_sha256,
         )
 
+    def missing(self, pairs) -> list[str]:
+        """The IDs of the pairs without a completed product (no marker)."""
+        return [pair.pair_id for pair in pairs if not self._paths(pair.pair_id)[1].exists()]
+
     def count(self) -> int:
         """Completed products in the store (a shared store also holds other runs' pairs)."""
         directory = self.directory

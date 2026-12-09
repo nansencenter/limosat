@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import math
-from bisect import bisect_right
-from collections import deque
+from bisect import bisect_left, bisect_right
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from typing import Sequence
 
 import numpy as np
@@ -235,9 +235,13 @@ def iter_global_trajectory_batches(
     *,
     target_validity_factory: TargetValidityFactory | None = None,
     seed_filter_factory: SeedFilterFactory | None = None,
-) -> Iterator[TrajectoryBatch]:
+    hold_seconds: float | None = None,
+    carried: "CarriedState | None" = None,
+    until: datetime | None = None,
+) -> Generator[TrajectoryBatch, None, "CarriedState | None"]:
     """Compose in-memory pair fields (see ``compose_batches``), sampling each pair in this
-    process as soon as its source image is complete."""
+    process as soon as its source image is complete. ``hold_seconds`` defaults to the longest
+    pair (at least an hour)."""
     by_id = {edge.field.pair_id: edge for edge in edges}
 
     def submit(pair_id, identities, queries, target_step):
@@ -252,9 +256,14 @@ def iter_global_trajectory_batches(
                  edge.field.source_time_utc)
         for edge in edges
     ]
-    yield from compose_batches(specs, images, trajectory_config, nodes=nodes, submit=submit,
-                               target_validity_factory=target_validity_factory,
-                               seed_filter_factory=seed_filter_factory)
+    if hold_seconds is None:
+        times = {image.image_id: image.time_utc for image in images}
+        hold_seconds = max([_SAME_VISIT_SECONDS] + [
+            (times[spec.target_image_id] - times[spec.source_image_id]).total_seconds() for spec in specs])
+    return (yield from compose_batches(specs, images, trajectory_config, nodes=nodes, submit=submit,
+                                       hold_seconds=hold_seconds, carried=carried, until=until,
+                                       target_validity_factory=target_validity_factory,
+                                       seed_filter_factory=seed_filter_factory))
 
 
 class _Done:
@@ -267,6 +276,50 @@ class _Done:
         return self._value
 
 
+@dataclass(frozen=True)
+class CarriedPair:
+    """A pair whose source image is composed and whose target is not: the identities and positions
+    it was sampled at (every trajectory on its source image) and its samples."""
+
+    spec: PairSpec
+    target_image_id: str
+    identities: tuple[str, ...]
+    queries: np.ndarray
+    samples: PairSamples
+
+
+@dataclass(frozen=True)
+class CarriedState:
+    """What composition carries past ``until`` (every image before it is composed), so that it
+    continues exactly as one pass would.
+
+    ``pairs``: the pairs from composed images to later ones; the positions on their source images
+    are their sample positions. ``trajectories``: every trajectory a carried pair can still continue,
+    with its latest image, the image that observation was reached from and the images it is observed
+    on within ``hold_seconds``; no other trajectory can continue. ``held``: the rows of the last
+    images, per image, which a later observation may still replace; ``dropped``: the trajectories
+    whose row on a held image is already replaced."""
+
+    until: datetime
+    hold_seconds: float
+    pairs: tuple[CarriedPair, ...]
+    trajectories: dict[str, tuple[str, str | None, tuple[str, ...]]]
+    held: tuple[tuple[str, tuple[TrajectoryPoint, ...], tuple[TrajectoryExtension, ...]], ...]
+    dropped: dict[str, frozenset[str]]
+
+    def image_ids(self) -> set[str]:
+        """Every image the state refers to."""
+        ids = {image_id for image_id, _points, _extensions in self.held} | set(self.dropped)
+        for pair in self.pairs:
+            ids.update((pair.spec.source_image_id, pair.target_image_id))
+        for latest, source, observed in self.trajectories.values():
+            ids.add(latest)
+            ids.update(observed)
+            if source is not None:
+                ids.add(source)
+        return ids
+
+
 def compose_batches(
     pairs: Sequence[PairSpec],
     images: Sequence[ImageRecord],
@@ -274,9 +327,12 @@ def compose_batches(
     *,
     nodes: Callable[[str], np.ndarray],
     submit: Callable[[str, tuple[str, ...], np.ndarray, int], object],
+    hold_seconds: float,
+    carried: CarriedState | None = None,
+    until: datetime | None = None,
     target_validity_factory: TargetValidityFactory | None = None,
     seed_filter_factory: SeedFilterFactory | None = None,
-) -> Iterator[TrajectoryBatch]:
+) -> Generator[TrajectoryBatch, None, CarriedState | None]:
     """Yield deterministic points and direct extensions for each image.
 
     At each image a trajectory continues from its latest observation (past a dead end, from an
@@ -292,6 +348,15 @@ def compose_batches(
     Target validity (endpoints on valid target pixels, not land or open water) is applied
     here, once per target image, since its rasters are large.
     ``nodes(pair_id)`` gives a pair's field nodes with a displacement (new seeds).
+
+    Composition goes in chunks: it starts from ``carried`` (the state the previous chunk returned,
+    or nothing) and composes the images from ``carried.until`` to before ``until``. With ``until``
+    it returns the state to continue from, which keeps the rows that may still change; without, it
+    composes to the last image and yields every row. ``images`` must list every image the state
+    and ``pairs`` refer to; ``pairs`` are the pairs leaving the images composed here. Rows are held
+    ``hold_seconds`` (at least the longest pair) before they are yielded, since a later observation
+    can replace them. Trajectories no pair can continue any more are forgotten, so memory follows
+    the trajectories alive, not all those ever made.
     """
     ordered_images = tuple(
         sorted(images, key=lambda image: (image.time_utc, image.image_id))
@@ -302,13 +367,34 @@ def compose_batches(
     if len(image_keys) != len(set(image_keys)):
         raise ValueError("trajectory image identity must be globally unique")
     image_index = {image_id: index for index, image_id in enumerate(image_keys)}
+    if carried is not None and carried.hold_seconds != hold_seconds:
+        raise ValueError(f"the carried state holds rows {carried.hold_seconds} s, not {hold_seconds} s")
+    if carried is not None and until is not None and until <= carried.until:
+        raise ValueError("a chunk must end after it starts")
+    image_times = [image.time_utc for image in ordered_images]
+    first = 0 if carried is None else bisect_left(image_times, carried.until)
+    end = len(ordered_images) if until is None else bisect_left(image_times, until)
+    image_seconds = np.array([image.time_utc.timestamp() for image in ordered_images])
+
+    def step_of(image_id: str) -> int:
+        if image_id not in image_index:
+            raise ValueError(f"image {image_id} of the carried state is not listed")
+        return image_index[image_id]
+
     indexed: list[tuple[int, int, PairSpec]] = []
     for spec in pairs:
         source = image_index.get(spec.source_image_id)
         target = image_index.get(spec.target_image_id)
         if source is None or target is None or source >= target:
             raise ValueError("every pair field must point forward between listed images")
+        if not first <= source < end:
+            raise ValueError(f"pair {spec.pair_id} does not leave an image composed here")
         indexed.append((source, target, spec))
+    for pair in carried.pairs if carried is not None else ():
+        indexed.append((step_of(pair.spec.source_image_id), step_of(pair.target_image_id), pair.spec))
+    for source, target, spec in indexed:
+        if image_seconds[target] - image_seconds[source] > hold_seconds:
+            raise ValueError(f"pair {spec.pair_id} is longer than rows are held ({hold_seconds} s)")
     indexed.sort(key=lambda item: (item[1], item[0], item[2].pair_id))
     incoming_by_target: dict[int, list[tuple[int, int, PairSpec]]] = {}
     outgoing_by_source: dict[int, list[tuple[int, int, PairSpec]]] = {}
@@ -318,7 +404,6 @@ def compose_batches(
 
     positions: list[dict[str, np.ndarray]] = [dict() for _ in ordered_images]
     pending: dict[str, object] = {}
-    identities: set[str] = set()
     # The image of each trajectory's latest position.
     latest_step: dict[str, int] = {}
     # The image each trajectory's latest observation was reached from.
@@ -332,26 +417,40 @@ def compose_batches(
     dropped: dict[int, set[str]] = {}
     # The images each trajectory is observed on, within hold_seconds.
     observed_steps: dict[str, list[int]] = {}
+    # How many pairs not yet composed were sampled at each trajectory: at zero no pair can continue
+    # it any more, and it is forgotten.
+    alive: Counter[str] = Counter()
+    if carried is not None:
+        for pair in carried.pairs:
+            source, target = step_of(pair.spec.source_image_id), step_of(pair.target_image_id)
+            positions[source].update(zip(pair.identities, pair.queries))
+            pending[pair.spec.pair_id] = _Done(pair.samples)
+            outgoing_samples[pair.spec.pair_id] = [source, target, pair.identities, pair.queries,
+                                                   pending[pair.spec.pair_id]]
+            alive.update(pair.identities)
+        for identity, (latest, source, observed) in carried.trajectories.items():
+            latest_step[identity] = step_of(latest)
+            if source is not None:
+                latest_source[identity] = step_of(source)
+            observed_steps[identity] = [step_of(image_id) for image_id in observed]
+        for image_id, held_points, held_extensions in carried.held:
+            held.append((step_of(image_id), list(held_points), list(held_extensions)))
+        dropped = {step_of(image_id): set(values) for image_id, values in carried.dropped.items()}
     last_use: dict[int, int] = {}
-    longest = 0.0
     for source, target, _spec in indexed:
         last_use[source] = max(last_use.get(source, target), target)
-        longest = max(longest, (ordered_images[target].time_utc - ordered_images[source].time_utc).total_seconds())
     # Each source image's positions are cleared once its last outgoing pair's target is done.
     sources_done: dict[int, list[int]] = {}
     for source, target in last_use.items():
         sources_done.setdefault(target, []).append(source)
-    # Rows are held until no later observation can replace them: for the longest pair (past a dead
-    # end a trajectory goes back to an earlier observation).
-    image_seconds = np.array([image.time_utc.timestamp() for image in ordered_images])
-    hold_seconds = max(_SAME_VISIT_SECONDS, longest)
 
     # Target validity reads the target scene's rasters: build it ahead on threads.
     validity_pool = ThreadPoolExecutor(4) if target_validity_factory is not None else None
     validity_ahead: dict[int, object] = {}
-    validity_targets = sorted(incoming_by_target)
+    validity_targets = sorted(target for target in incoming_by_target if target < end)
 
-    for step, image in enumerate(ordered_images):
+    for step in range(first, end):
+        image = ordered_images[step]
         points: list[TrajectoryPoint] = []
         extensions: list[TrajectoryExtension] = []
         if validity_pool is not None:
@@ -443,15 +542,18 @@ def compose_batches(
                 outgoing_samples, step, ordered_images, latest_step, positions[step],
                 candidates, trajectory_config.new_point_exclusion_radius_m,
             )])
+        # Identities hash the seed image, so only seeds on this image can share one (positions
+        # within half a millimetre).
+        seeded: set[str] = set()
         for xy in _exclude_occupied(
             candidates,
             occupancy,
             trajectory_config.new_point_exclusion_radius_m,
         ):
             identity = trajectory_id(image.image_id, xy)
-            if identity in identities:
+            if identity in seeded:
                 continue
-            identities.add(identity)
+            seeded.add(identity)
             positions[step][identity] = xy
             latest_step[identity] = step
             _observed(observed_steps, identity, step, ordered_images, hold_seconds)
@@ -470,23 +572,60 @@ def compose_batches(
                 pending[spec.pair_id] = submit(spec.pair_id, identities_here, queries, target_step)
                 outgoing_samples[spec.pair_id] = [step, target_step, identities_here, queries,
                                                   pending[spec.pair_id]]
+                alive.update(identities_here)
         held.append((step, points, extensions))
         # Hold an image's rows until a later observation can no longer replace them.
         while held and (image.time_utc - ordered_images[held[0][0]].time_utc).total_seconds() > hold_seconds:
             held_step, held_points, held_extensions = held.popleft()
             yield _batch(held_points, held_extensions, dropped.pop(held_step, ()))
 
+        # Forget the trajectories no pair can continue any more.
+        ended = list(positions[step])
         for _source_step, _target_step, spec in incoming_by_target.get(step, ()):
-            outgoing_samples.pop(spec.pair_id, None)
+            entry = outgoing_samples.pop(spec.pair_id, None)
+            if entry is not None:
+                ended.extend(entry[2])
+                for identity in entry[2]:
+                    alive[identity] -= 1
+        for identity in ended:
+            if alive.get(identity, 0) <= 0:
+                alive.pop(identity, None)
+                latest_step.pop(identity, None)
+                latest_source.pop(identity, None)
+                observed_steps.pop(identity, None)
         for source_step in sources_done.pop(step, ()):
             positions[source_step].clear()
         if step not in last_use:
             positions[step].clear()
-    while held:
-        held_step, held_points, held_extensions = held.popleft()
-        yield _batch(held_points, held_extensions, dropped.pop(held_step, ()))
     if validity_pool is not None:
         validity_pool.shutdown(wait=False, cancel_futures=True)
+    if until is None:
+        while held:
+            held_step, held_points, held_extensions = held.popleft()
+            yield _batch(held_points, held_extensions, dropped.pop(held_step, ()))
+        return None
+    key = image_keys.__getitem__
+    specs = {spec.pair_id: spec for _source, _target, spec in indexed}
+    carried_pairs = [
+        CarriedPair(specs[pair_id], key(target), tuple(identities), queries, pending[pair_id].result())
+        for pair_id, (_source, target, identities, queries, _samples) in outgoing_samples.items()
+    ]
+    if set(latest_step) != set(alive):
+        raise RuntimeError("composition state lost track of the trajectories alive")
+    return CarriedState(
+        until=until,
+        hold_seconds=hold_seconds,
+        pairs=tuple(sorted(carried_pairs, key=lambda pair: pair.spec.pair_id)),
+        trajectories={
+            identity: (key(latest_step[identity]),
+                       key(latest_source[identity]) if identity in latest_source else None,
+                       tuple(key(k) for k in observed_steps.get(identity, ())))
+            for identity in sorted(latest_step)
+        },
+        held=tuple((key(held_step), tuple(held_points), tuple(held_extensions))
+                   for held_step, held_points, held_extensions in held),
+        dropped={key(held_step): frozenset(values) for held_step, values in dropped.items()},
+    )
 
 
 def trajectory_id(seed_image_id: str, xy_m: np.ndarray) -> str:

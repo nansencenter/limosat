@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
@@ -39,6 +40,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     compose.add_argument("config", type=Path)
     compose.add_argument("output_directory", type=Path)
+    compose.add_argument(
+        "--until", nargs="+", type=_utc_time, default=(), metavar="TIME",
+        help="compose a chunk to each of these UTC times (YYYY-MM-DD[THH:MM]) not yet reached and stop, "
+        "leaving a checkpoint; without it, compose the rest of the catalogue",
+    )
     stitch = commands.add_parser(
         "stitch-passes",
         help="join the frames of each acquisition pass into one image and write a pass catalogue",
@@ -57,6 +63,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _utc_time(text: str) -> datetime:
+    value = datetime.fromisoformat(text)
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = build_parser().parse_args(argv)
     config = load_config(arguments.config)
@@ -69,7 +80,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             batch_index=arguments.batch_index, batch_count=arguments.batch_count
         )
     elif arguments.command == "compose":
-        result = compose_primary(config, arguments.output_directory)
+        result = compose_primary(config, arguments.output_directory, until=arguments.until)
     elif arguments.command == "stitch-passes":
         from .passes import stitch_catalogue
 

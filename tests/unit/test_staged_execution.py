@@ -239,8 +239,8 @@ def test_batched_pair_workers_and_composition_match_a_single_machine_run(tmp_pat
     assert stages.process_pairs()["resumed_pair_products"] == 2
 
     composed = stages.compose()
-    assert Path(composed["manifest"]).parent == Path(cfg.output_directory) / "primary-composition"
-    points = _rows(composed["trajectory_points"])
+    assert composed["composition"] == str(Path(cfg.output_directory) / "primary-composition")
+    points = _rows(Path(composed["composition"]) / "chunks" / "end" / "trajectory-points-v1.parquet")
     # b -> c supports nothing: tracks end at b and no point is stored at c.
     assert {row["image_id"] for row in points} == {"a", "b"}
     assert {row["state"] for row in points} == {"created", "observed"}
@@ -253,7 +253,7 @@ def test_batched_pair_workers_and_composition_match_a_single_machine_run(tmp_pat
     )
     report = RunStages(single, images, Processor()).run_all()
     assert report["computed_pairs"] == 2
-    assert _rows(report["trajectory_points"]) == points
+    assert _rows(Path(report["composition"]) / "chunks" / "end" / "trajectory-points-v1.parquet") == points
 
 
 def test_default_pair_product_path_is_database_specific(tmp_path):

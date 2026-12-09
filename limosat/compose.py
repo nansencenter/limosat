@@ -6,24 +6,35 @@ import hashlib
 import json
 import multiprocessing
 import os
+import resource
+import shutil
+import sys
+import time
+from bisect import bisect_left, bisect_right
 from collections import Counter
+from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from .catalog import load_catalogue
+from .catalog import ImageCatalogue, load_catalogue
+from .checkpoint import read_checkpoint, write_checkpoint
 from .config import RunConfig
 from .field import field_edge, refield
 from .imagery import pass_pixel_validity_factory
+from .inputs import check_inputs
 from .surface import seed_filter_factory, surface_gate, surface_validity_factory
 from .pair_products import PAIR_PRODUCT_SCHEMA_VERSION, PairProductStore
 from .planning import run_plan
 from .qc import QC_PROTOCOL_ID, ExtensionQCConfig, ScoredExtension, score_extensions
 from .store import file_sha256
-from .trajectory import PairSpec, TrajectoryPoint, _Done, compose_batches, sample_edge
+from .trajectory import (
+    _SAME_VISIT_SECONDS, CarriedState, PairSpec, TrajectoryPoint, _Done, compose_batches, sample_edge,
+)
 
 
 COMPOSITION_SCHEMA_VERSION = 1
@@ -35,29 +46,137 @@ def compose_primary(
     config: RunConfig,
     destination: str | Path,
     *,
+    until: Sequence[datetime] = (),
     qc_config: ExtensionQCConfig | None = None,
 ) -> dict:
-    """Write primary trajectory points and extensions without modifying SQLite."""
-    output = Path(destination)
-    output.mkdir(parents=True, exist_ok=True)
-    points_path = output / "trajectory-points-v1.parquet"
-    extensions_path = output / "trajectory-extensions-qc-v1.parquet"
-    manifest_path = output / "composition-manifest-v1.json"
-    for path in (points_path, extensions_path, manifest_path):
-        if path.exists():
-            raise FileExistsError(path)
+    """Compose the primary trajectories of the catalogue in chunks, without modifying SQLite.
 
-    # One physical bound: the matcher's maximum speed (43.2 km/day in production). Matching
-    # already discards faster matches, so this only catches interpolation or fallback outliers.
+    Each chunk goes to ``destination/chunks/<label>/``: points, extensions and, unless it is the last,
+    the checkpoint the next chunk starts from; its manifest is written last and the folder is put in
+    place in one rename, so a chunk is either complete or absent. Composition resumes from the last
+    complete chunk: with ``until`` it composes a chunk to each of those times not yet reached and stops
+    there; without, it composes the rest of the catalogue as the last chunk. Concatenated in order,
+    the chunks' tables equal those of one pass, row for row. A checkpoint made with other composition
+    settings, code, pair products or catalogue is refused.
+    """
+    output = Path(destination)
+    (output / CHUNKS).mkdir(parents=True, exist_ok=True)
+    for partial in (output / CHUNKS).glob(".*.partial"):
+        shutil.rmtree(partial)          # left by a killed run: never used
     speed = config.matcher.maximum_speed_m_per_day
     qc = qc_config or ExtensionQCConfig(configured_speed_m_per_day=speed, hard_speed_m_per_day=speed)
     catalogue = load_catalogue(config.catalogue, config.analysis_epsg)
-    plan = run_plan(config, catalogue)
-    primary = tuple(item for item in plan.pairs if item.selection == "primary")
-    # A shared store may hold other runs' pairs too; every planned pair must load
-    # (a missing one raises when it is sampled), extra ones are ignored.
-    products = PairProductStore(config)
     images = catalogue.chronological()
+    # Rows are held for the longest pair planning allows, whatever the chunk's own longest pair, so
+    # that every chunk holds them alike (see compose_batches).
+    hold_seconds = max(_SAME_VISIT_SECONDS, config.routing.candidate_maximum_elapsed_hours * 3_600.0)
+    products = PairProductStore(config)
+    fingerprint = {
+        "composition_settings_sha256": composition_settings_sha256(config),
+        "composition_code_sha256": composition_code_sha256(),
+        "matching_sha256": products.matching_sha256,
+        "hold_seconds": hold_seconds,
+    }
+    chunks = completed_chunks(output)
+    previous = chunks[-1] if chunks else None
+    if previous is not None and previous[1]["chunk"]["until_utc"] is None:
+        raise FileExistsError(f"the composition in {output} is complete (last chunk {previous[0].name})")
+    carried = None
+    if previous is not None:
+        carried = _resume(previous, fingerprint, images)
+    start = None if carried is None else carried.until
+    ends = sorted({_utc(value) for value in until if start is None or _utc(value) > start})
+    if until and not ends:
+        return {"chunks": [], "resumed_from": previous[0].name, "note": "every chunk is already composed"}
+    results = []
+    for end in (ends or [None]):
+        result, carried, previous = _compose_chunk(
+            config, output, images, products, qc, fingerprint, carried, end, previous)
+        results.append(result)
+        print(json.dumps(result, sort_keys=True), flush=True)
+    return {
+        "composition": str(output),
+        "chunks": results,
+        # Missing AMSR2 ASI days replaced by a nearby day (also logged as warnings).
+        "asi_substituted_days": _asi_substituted_days(config),
+    }
+
+
+CHUNKS = "chunks"
+CHECKPOINT = "checkpoint"
+POINTS_FILE = "trajectory-points-v1.parquet"
+EXTENSIONS_FILE = "trajectory-extensions-qc-v1.parquet"
+MANIFEST_FILE = "composition-manifest-v1.json"
+FINAL_LABEL = "end"
+
+
+def completed_chunks(output: Path) -> list[tuple[Path, dict]]:
+    """The complete chunks of a composition in order, with their manifests; checks that each starts
+    where the one before ended and names its manifest."""
+    chunks = []
+    for directory in sorted((Path(output) / CHUNKS).glob("[!.]*")):
+        manifest_path = directory / MANIFEST_FILE
+        if not manifest_path.is_file():
+            raise ValueError(f"chunk folder without manifest (not written by compose): {directory}")
+        chunks.append((directory, json.loads(manifest_path.read_text(encoding="utf-8"))))
+    previous_sha256, previous_until = None, None
+    for directory, manifest in chunks:
+        chunk = manifest["chunk"]
+        if chunk["previous_manifest_sha256"] != previous_sha256 or chunk["start_utc"] != previous_until:
+            raise ValueError(f"chunk {directory.name} does not continue the chunk before it")
+        if previous_until == "end":
+            raise ValueError(f"chunk {directory.name} follows the last chunk")
+        previous_sha256 = file_sha256(directory / MANIFEST_FILE)
+        previous_until = chunk["until_utc"] or "end"
+    return chunks
+
+
+def _resume(previous: tuple[Path, dict], fingerprint: dict, images) -> CarriedState:
+    directory, manifest = previous
+    different = [name for name, value in fingerprint.items() if manifest.get(name) != value]
+    record = manifest["chunk"]
+    until = datetime.fromisoformat(record["until_utc"])
+    catalogue = _catalogue_sha256(images, until + timedelta(seconds=fingerprint["hold_seconds"]))
+    if record["catalogue_sha256"] != catalogue:
+        different.append("catalogue (images before the checkpoint and the pairs leaving them)")
+    if different:
+        raise ValueError(
+            f"checkpoint {directory.name} was made with a different " + ", ".join(different)
+            + f"; compose from scratch in a new folder (or from an earlier chunk, after removing the later ones)")
+    return read_checkpoint(directory / CHECKPOINT, manifest["checkpoint"])
+
+
+def _compose_chunk(config, output, images, products, qc, fingerprint, carried, until, previous):
+    """Compose one chunk from ``carried`` to ``until`` (None: to the end) and put it in place."""
+    started = time.monotonic()
+    hold = timedelta(seconds=fingerprint["hold_seconds"])
+    start = None if carried is None else carried.until
+    times = [image.time_utc for image in images]
+    # Planning a source looks at most hold (the longest pair) ahead, so a plan of the chunk's images and
+    # those up to hold after it has every pair leaving the chunk, as a plan of the whole catalogue does.
+    low = 0 if start is None else bisect_left(times, start)
+    high = len(images) if until is None else bisect_right(times, until + hold)
+    if until is not None and (low >= len(images) or bisect_left(times, until) <= low):
+        raise ValueError(f"no image to compose between {start} and {until}")
+    window = ImageCatalogue(images[low:high])
+    check_inputs(config, window)
+    plan = run_plan(config, window)
+    primary = tuple(item for item in plan.pairs if item.selection == "primary"
+                    and (until is None or item.pair.source.time_utc < until))
+    missing = products.missing([item.pair for item in primary])
+    if missing:
+        raise FileNotFoundError(f"{len(missing)} of {len(primary)} primary pair products of the chunk are missing, "
+                                f"e.g. {missing[:3]}")
+    # The images composition refers to: those of the carried state and of the chunk with its pairs.
+    if carried is None:
+        first = low
+    else:
+        index = {image.image_id: k for k, image in enumerate(images)}
+        unknown = carried.image_ids() - set(index)
+        if unknown:
+            raise ValueError(f"images of the checkpoint are not in the catalogue: {sorted(unknown)[:3]}")
+        first = min([low] + [bisect_left(times, images[index[image_id]].time_utc) for image_id in carried.image_ids()])
+    composed_images = images[first:high]
     by_pair_id = {item.pair.pair_id: item for item in primary}
     specs = [
         PairSpec(item.pair.pair_id, item.pair.source.image_id, item.pair.target.image_id,
@@ -94,34 +213,44 @@ def compose_primary(
     def nodes(pair_id):
         if executor is None:
             return _pair_nodes(by_pair_id[pair_id].pair)
-        until = min(len(node_order), node_rank[pair_id] + 1 + _NODES_AHEAD_PER_WORKER * workers)
-        for ahead in node_order[node_ahead[0]:until]:
+        until_rank = min(len(node_order), node_rank[pair_id] + 1 + _NODES_AHEAD_PER_WORKER * workers)
+        for ahead in node_order[node_ahead[0]:until_rank]:
             node_futures[ahead] = executor.submit(_pair_nodes, by_pair_id[ahead].pair)
-        node_ahead[0] = max(node_ahead[0], until)
+        node_ahead[0] = max(node_ahead[0], until_rank)
         return node_futures.pop(pair_id).result()
 
+    label = FINAL_LABEL if until is None else until.strftime("%Y%m%dT%H%M%SZ")
+    partial = output / CHUNKS / f".{label}.partial"
+    partial.mkdir()
+    points_path, extensions_path = partial / POINTS_FILE, partial / EXTENSIONS_FILE
     point_schema = _point_schema(pa, config)
     extension_schema = _extension_schema(pa, config, qc)
-    points_temporary = _temporary(points_path)
-    extensions_temporary = _temporary(extensions_path)
-    point_writer = pq.ParquetWriter(points_temporary, point_schema, compression="zstd")
-    extension_writer = pq.ParquetWriter(
-        extensions_temporary, extension_schema, compression="zstd"
-    )
+    point_writer = pq.ParquetWriter(points_path, point_schema, compression="zstd")
+    extension_writer = pq.ParquetWriter(extensions_path, extension_schema, compression="zstd")
     point_count = 0
     extension_count = 0
     point_states: Counter[str] = Counter()
     qc_statuses: Counter[str] = Counter()
+    end_times = [None, None]
     try:
-        for batch in compose_batches(
+        composition = compose_batches(
             specs,
-            images,
+            composed_images,
             config.trajectories,
             nodes=nodes,
             submit=_recording(submit, digests),
+            hold_seconds=fingerprint["hold_seconds"],
+            carried=carried,
+            until=until,
             target_validity_factory=validity_factory,
             seed_filter_factory=seed_filter_factory(surface_gate(config)),
-        ):
+        )
+        while True:
+            try:
+                batch = next(composition)
+            except StopIteration as stop:
+                state = stop.value
+                break
             if batch.points:
                 point_writer.write_table(
                     pa.Table.from_pylist(
@@ -141,12 +270,16 @@ def compose_primary(
                 )
                 extension_count += len(scored)
                 qc_statuses.update(value.qc_status for value in scored)
+                ends = [value.extension.end_time_utc for value in scored]
+                end_times = [min(filter(None, [end_times[0], *ends])), max(filter(None, [end_times[1], *ends]))]
         point_writer.close()
         point_writer = None
         extension_writer.close()
         extension_writer = None
-        os.replace(points_temporary, points_path)
-        os.replace(extensions_temporary, extensions_path)
+        checkpoint = None if state is None else write_checkpoint(state, partial / CHECKPOINT)
+    except BaseException:
+        shutil.rmtree(partial, ignore_errors=True)
+        raise
     finally:
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
@@ -155,34 +288,47 @@ def compose_primary(
             point_writer.close()
         if extension_writer is not None:
             extension_writer.close()
-        points_temporary.unlink(missing_ok=True)
-        extensions_temporary.unlink(missing_ok=True)
 
-    missing = [item.pair.pair_id for item in primary if item.pair.pair_id not in digests]
-    if missing:
-        raise RuntimeError(f"primary pair products were never sampled: {missing[:3]}")
+    unsampled = [item.pair.pair_id for item in primary if item.pair.pair_id not in digests]
+    if unsampled:
+        shutil.rmtree(partial)
+        raise RuntimeError(f"primary pair products were never sampled: {unsampled[:3]}")
     producer_hashes = {digests[item.pair.pair_id][2] for item in primary}
     product_set = hashlib.sha256()
+    plan_digest = hashlib.sha256()
     for item in primary:
         sha256, content_sha256, _producer = digests[item.pair.pair_id]
         product_set.update(item.pair.pair_id.encode("utf-8"))
         product_set.update(sha256.encode("ascii"))
         product_set.update(content_sha256.encode("ascii"))
+        plan_digest.update(f"{item.pair.pair_id}\n".encode("utf-8"))
+    # Every row ending before this time is written by this chunk or an earlier one.
+    held_times = [point.time_utc for _image, points, _extensions in (state.held if state else ()) for point in points]
+    complete_before = None if state is None else min(held_times + [until])
     manifest = {
         "composition_schema_version": COMPOSITION_SCHEMA_VERSION,
         "trajectory_point_schema_version": TRAJECTORY_POINT_SCHEMA_VERSION,
         "trajectory_extension_schema_version": TRAJECTORY_EXTENSION_SCHEMA_VERSION,
         "qc_protocol_id": QC_PROTOCOL_ID,
         "target_pixel_validity": f"same_pass_raster_bounds_and_band2_lt{config.matcher.scene_mask_invalid_from}",
-        # Gaps are implied by primary pairs, not stored (see iter_global_trajectory_batches).
+        # Gaps are implied by primary pairs, not stored (see compose_batches).
         "gap_rows": "derived",
         "run_id": config.run_id,
         "config_sha256": config.sha256,
+        **fingerprint,
+        "chunk": {
+            "start_utc": None if start is None else start.isoformat(),
+            "until_utc": None if until is None else until.isoformat(),
+            "previous_manifest_sha256": None if previous is None else file_sha256(previous[0] / MANIFEST_FILE),
+            "catalogue_sha256": None if until is None else _catalogue_sha256(images, until + hold),
+            "plan_sha256": plan_digest.hexdigest(),
+            "rows_complete_before_utc": None if complete_before is None else complete_before.isoformat(),
+            "extension_end_time_utc": [None if value is None else value.isoformat() for value in end_times],
+        },
         "producer_implementation_sha256": (
             next(iter(producer_hashes)) if len(producer_hashes) == 1 else None
         ),
         "producer_implementation_sha256s": sorted(producer_hashes),
-        "matching_sha256": products.matching_sha256,
         "consumer_implementation_note": (
             "consumer code may differ; every pair-product checksum was verified"
         ),
@@ -203,24 +349,89 @@ def compose_primary(
             "extension_qc_status": dict(sorted(qc_statuses.items())),
         },
         "products": {
-            "trajectory_points": _file_record(points_path),
-            "trajectory_extensions": _file_record(extensions_path),
+            "trajectory_points": _file_record(points_path, POINTS_FILE),
+            "trajectory_extensions": _file_record(extensions_path, EXTENSIONS_FILE),
         },
+        "checkpoint": checkpoint,
     }
-    temporary_manifest = _temporary(manifest_path)
-    temporary_manifest.write_text(
-        json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(temporary_manifest, manifest_path)
-    return {
-        "manifest": str(manifest_path),
-        "trajectory_points": str(points_path),
-        "trajectory_extensions": str(extensions_path),
+    (partial / MANIFEST_FILE).write_text(
+        json.dumps(manifest, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
+    final = output / CHUNKS / label
+    os.replace(partial, final)
+    usage = resource.getrusage(resource.RUSAGE_SELF)
+    result = {
+        "chunk": label,
+        "start_utc": manifest["chunk"]["start_utc"],
+        "until_utc": manifest["chunk"]["until_utc"],
+        "images": bisect_left(times, until) - low if until is not None else len(images) - low,
+        "primary_pairs": len(primary),
+        "carried_pairs": 0 if checkpoint is None else checkpoint["counts"]["pairs"],
+        "carried_trajectories": 0 if checkpoint is None else checkpoint["counts"]["trajectories"],
         "counts": manifest["counts"],
-        # Missing AMSR2 ASI days replaced by a nearby day (also logged as warnings).
-        "asi_substituted_days": _asi_substituted_days(config),
+        "wall_seconds": round(time.monotonic() - started, 1),
+        # Peak resident memory of this process so far (macOS reports bytes, Linux KiB).
+        "peak_rss_gib": round(usage.ru_maxrss / (2**30 if sys.platform == "darwin" else 2**20), 2),
     }
+    return result, state, (final, manifest)
+
+
+# Settings that do not change a composition: where inputs and outputs are (contents are checked
+# separately: pair products, scenes, the land raster) and performance knobs.
+_NOT_COMPOSITION_SETTINGS = {
+    "run": ("catalogue", "database", "output_directory", "pair_product_directory", "pair_store_directory",
+            "scene_checksums", "pair_workers"),
+    "matcher": ("repository", "checkpoint", "device", "tile_batch_size", "prefix_cuda_graph",
+                "cuda_graph_warmup_batches"),
+    "open_water": ("sic_root",),
+    "surface": ("land_raster", "point_sic_root", "point_sic_fallback_root"),
+}
+
+# The modules composition runs (compose's imports within the package, recursively; a unit test
+# keeps the list complete). A checkpoint made with other code in any of them is refused.
+COMPOSITION_MODULES = (
+    "catalog", "checkpoint", "compose", "config", "field", "imagery", "inputs", "models", "pair_identity",
+    "pair_products", "planning", "qc", "store", "surface", "tile_gates", "trajectory",
+)
+
+
+def composition_settings_sha256(config: RunConfig) -> str:
+    values = config.to_dict()
+    for section, names in _NOT_COMPOSITION_SETTINGS.items():
+        target = values if section == "run" else values[section]
+        for name in names:
+            target.pop(name)
+    encoded = json.dumps(values, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def composition_code_sha256() -> str:
+    package = Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for name in COMPOSITION_MODULES:
+        digest.update(name.encode("utf-8"))
+        digest.update((package / f"{name}.py").read_bytes())
+    return digest.hexdigest()
+
+
+def _catalogue_sha256(images, before: datetime) -> str:
+    """Digest of the catalogue records before ``before``, without file paths (scenes may be restaged)."""
+    digest = hashlib.sha256()
+    for image in images:
+        if image.time_utc >= before:
+            break
+        frames = [(footprint.wkb_hex, time_utc.isoformat()) for footprint, time_utc in image.frame_times]
+        digest.update(json.dumps([
+            image.image_id, image.time_utc.isoformat(), image.component_id,
+            image.footprint.wkb_hex if image.footprint is not None else None,
+            image.platform, image.absolute_orbit, frames,
+        ]).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
 
 
 def _asi_substituted_days(config: RunConfig) -> dict[str, int]:
@@ -478,13 +689,9 @@ def _metadata(
     return {key.encode(): value.encode() for key, value in values.items()}
 
 
-def _temporary(path: Path) -> Path:
-    return path.with_name(f".{path.name}.writing.{os.getpid()}")
-
-
-def _file_record(path: Path) -> dict[str, str | int]:
+def _file_record(path: Path, name: str) -> dict[str, str | int]:
     return {
-        "path": str(path),
+        "path": name,
         "size_bytes": path.stat().st_size,
         "sha256": file_sha256(path),
     }

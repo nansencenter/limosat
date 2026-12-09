@@ -242,16 +242,17 @@ def test_compose_uses_pair_products_without_creating_sqlite(tmp_path):
 
     assert not Path(config.database).exists()
     # The seed whose endpoint falls on invalid pixels leaves a gap; gaps are not stored.
-    assert composed["counts"]["trajectory_points"] == 7
-    assert composed["counts"]["trajectory_extensions"] == 3
-    assert "dormant" not in composed["counts"]["trajectory_point_states"]
-    extensions = pq.read_table(composed["trajectory_extensions"])
+    chunk, = composed["chunks"]
+    assert chunk["counts"]["trajectory_points"] == 7
+    assert chunk["counts"]["trajectory_extensions"] == 3
+    assert "dormant" not in chunk["counts"]["trajectory_point_states"]
+    extensions = pq.read_table(output / "chunks" / "end" / "trajectory-extensions-qc-v1.parquet")
     assert extensions.num_rows == 3
     assert extensions.column("qc_status").to_pylist() == ["accept"] * 3
     assert extensions.column("accepted").to_pylist() == [True] * 3
-    assert json.loads(Path(composed["manifest"]).read_text())[
-        "target_pixel_validity"
-    ] == "same_pass_raster_bounds_and_band2_lt2"
+    manifest = json.loads((output / "chunks" / "end" / "composition-manifest-v1.json").read_text())
+    assert manifest["target_pixel_validity"] == "same_pass_raster_bounds_and_band2_lt2"
+    assert manifest["checkpoint"] is None and manifest["chunk"]["until_utc"] is None
 
 
 def _worker_state_marker(value):
