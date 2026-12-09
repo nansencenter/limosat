@@ -65,9 +65,9 @@ class AsiConcentration:
 
     def __init__(self, roots: tuple[tuple[str, str], ...]) -> None:
         self.roots = tuple((Path(root), grid) for root, grid in roots)
-        self._cache: dict[str, tuple | None] = {}
+        self._cache: dict[str, tuple] = {}
 
-    def _path(self, day: datetime) -> str | None:
+    def _path(self, day: datetime) -> str:
         for root, grid in self.roots:
             name = f"asi-AMSR2-{grid}-{day:%Y%m%d}-v5.4"
             tif = root / f"{day:%Y}" / day.strftime("%b").lower() / f"{name}.tif"
@@ -76,7 +76,8 @@ class AsiConcentration:
             netcdf = root / f"{day:%Y}" / f"{name}.nc"
             if netcdf.is_file():
                 return str(netcdf)
-        return None
+        # A missing day would silently switch the open-water gate off for every image of that day.
+        raise FileNotFoundError(f"no ASI concentration file for {day:%Y-%m-%d} under {[str(r) for r, _g in self.roots]}")
 
     def _day(self, day: datetime):
         key = f"{day:%Y%m%d}"
@@ -84,12 +85,9 @@ class AsiConcentration:
             import rasterio
             from pyproj import Transformer
 
-            path = self._path(day)
-            self._cache[key] = None
-            if path is not None:
-                with rasterio.open(path) as source:
-                    to_grid = Transformer.from_crs(3413, source.crs, always_xy=True).transform
-                    self._cache[key] = (to_grid, source.transform, source.read(1).astype(np.float32))
+            with rasterio.open(self._path(day)) as source:
+                to_grid = Transformer.from_crs(3413, source.crs, always_xy=True).transform
+                self._cache[key] = (to_grid, source.transform, source.read(1).astype(np.float32))
             if len(self._cache) > 16:
                 self._cache.pop(next(iter(self._cache)))
         return self._cache[key]
@@ -97,10 +95,7 @@ class AsiConcentration:
     def sample(self, x_m, y_m, day: datetime) -> np.ndarray:
         x = np.asarray(x_m, dtype=np.float64)
         out = np.full(x.shape, np.nan, dtype=np.float32)
-        grid = self._day(day)
-        if grid is None:
-            return out
-        to_grid, transform, values = grid
+        to_grid, transform, values = self._day(day)
         gx, gy = to_grid(x, np.asarray(y_m, dtype=np.float64))
         col = np.floor((np.asarray(gx) - transform.c) / transform.a).astype(np.int64)
         row = np.floor((np.asarray(gy) - transform.f) / transform.e).astype(np.int64)
