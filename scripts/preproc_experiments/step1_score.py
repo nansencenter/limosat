@@ -1,7 +1,10 @@
 """Step 1 table: per window and AOI, coverage of the reference and the test arm (share of field nodes with an estimate,
 mean over pairs), paired difference with 95 % bootstrap CI over pairs, share of pairs where the test arm is better.
-Usage (rank5 env): python step1_score.py [--ref vae] [--arm fixmix_pf] [--windows aug,jun,...]"""
-import argparse, os
+Second block (--coherent): the same for neighbour-coherent coverage, counting only estimates that agree with the median
+of their own arm's estimates at the 8 neighbouring grid nodes (>= 3 neighbours, within max(500 m, 25 % of that median)).
+Isolated or inconsistent estimates (seen in the marginal ice zone for both inputs) then do not count as gains.
+Usage (rank5 env): python step1_score.py [--ref vae] [--arm fixmix_pf] [--windows aug,jun,...] [--coherent]"""
+import argparse, json, os
 from pathlib import Path
 
 import numpy as np
@@ -9,22 +12,47 @@ import numpy as np
 from paired_ci import coverage
 
 EXP = Path(os.environ.get("EXP", "/Home/seachu/eloftr-preproc-exp"))
+MIN_NEIGHBOURS, ABS_M, REL = 3, 500.0, 0.25
 
 
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--ref", default="vae"); p.add_argument("--arm", default="fixmix_pf")
-    p.add_argument("--windows", default="jan,jun,jul,aug,sep,oct")
-    a = p.parse_args()
-    rng = np.random.default_rng(0)
+def coherent_share(npz):
+    d = np.load(npz)
+    ok, r, c, dp = d["available"], d["grid_row"], d["grid_column"], d["displacement_m"]
+    if not ok.any():
+        return 0.0
+    r0, c0 = r.min(), c.min()
+    grid = np.full((r.max() - r0 + 3, c.max() - c0 + 3, 2), np.nan)
+    rr, cc = r - r0 + 1, c - c0 + 1
+    grid[rr[ok], cc[ok]] = dp[ok]
+    neigh = np.stack([grid[rr + i, cc + j] for i in (-1, 0, 1) for j in (-1, 0, 1) if i or j], axis=1)  # (n, 8, 2)
+    count = np.isfinite(neigh[..., 0]).sum(1)
+    with np.errstate(all="ignore"):
+        med = np.nanmedian(neigh, axis=1)
+    err = np.hypot(*(dp - med).T)
+    tol = np.maximum(ABS_M, REL * np.hypot(*med.T))
+    good = ok & (count >= MIN_NEIGHBOURS) & (err <= tol)
+    return float(good.mean())
+
+
+def coherent(run):
+    out = {}
+    for m in (EXP / "runs" / run / "work/pair-products/primary").glob("*.json"):
+        out[json.loads(m.read_text())["pair_id"]] = coherent_share(m.with_suffix(".npz"))
+    return out
+
+
+def table(a, measure, label, rng):
+    print(f"\n{label}")
     print(f"{'window':6s} {'aoi':24s} {'pairs':>5s} {a.ref:>9s} {a.arm:>10s} {'diff pp':>7s} {'95% CI':>16s} {'better':>6s}")
     for w in a.windows.split(","):
         for run in sorted((EXP / "runs").glob(f"{w}-*-{a.arm}")):
             aoi = run.name[len(w) + 1:-len(a.arm) - 1]
             ref_run = EXP / "runs" / f"{w}-{aoi}-{a.ref}"
-            if not ref_run.exists():
+            if not ref_run.exists() or not (run / "logs/timing.txt").exists():
                 continue
-            cov, ref = coverage(run.name), coverage(ref_run.name)
+            if "compose" not in (run / "logs/timing.txt").read_text():
+                continue
+            cov, ref = measure(run.name), measure(ref_run.name)
             common = sorted(set(cov) & set(ref))
             if not common:
                 continue
@@ -34,6 +62,18 @@ def main():
             lo, hi = np.percentile(boot, [2.5, 97.5])
             print(f"{w:6s} {aoi:24s} {d.size:5d} {r.mean():8.1f}% {x.mean():9.1f}% {d.mean():+7.2f} "
                   f"[{lo:+6.2f}, {hi:+6.2f}] {np.mean(d > 0) * 100:5.0f}%", flush=True)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--ref", default="vae"); p.add_argument("--arm", default="fixmix_pf")
+    p.add_argument("--windows", default="jan,jun,jul,aug,sep,oct")
+    p.add_argument("--coherent", action="store_true")
+    a = p.parse_args()
+    rng = np.random.default_rng(0)
+    table(a, coverage, "coverage (all estimates)", rng)
+    if a.coherent:
+        table(a, coherent, "neighbour-coherent coverage", rng)
 
 
 if __name__ == "__main__":
