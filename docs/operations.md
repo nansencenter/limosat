@@ -222,6 +222,30 @@ through MPS) -> primary-compose (CPU). `STOP_AFTER=primary-pairs` stops after
 matching; `--start-at primary-compose` later composes with the then-current
 checkout. Stage submissions are logged in `control/chain.log`.
 
+### Composing a long period in chunks
+
+`limosat compose CONFIG OUTPUT` composes the catalogue of `CONFIG` (resuming from the last complete chunk in
+`OUTPUT`, if any) to its end. With `--until`, it composes a chunk to each given UTC time not yet reached and stops
+there, leaving a checkpoint:
+
+```bash
+limosat compose archive.yaml composition --until 2016-02-01 2016-03-01 ... 2017-01-01   # one job: 2016 in months
+limosat compose archive.yaml composition --until 2017-02-01 ... 2018-01-01              # the next job: 2017
+```
+
+Run the same command again after a job is killed or times out: it continues from the last complete chunk. Never run
+two compositions on one output folder at once. The configuration's catalogue covers the whole period (for example all
+years' pass catalogues joined) and its pair store holds every pair; matching may still run per year, if each year's
+catalogue reaches 96 hours into the next year so that the pairs crossing the year end are matched.
+
+Before each chunk, composition checks that the scenes, OSI SAF SIC and AMSR2 ASI days of the chunk and of the 96 hours
+after it are present and that every pair product the chunk needs exists; stage those (and the land raster) before the
+job. Scenes outside that window are not read. Scene checksums record size and modification time: after restaging
+scenes (with `rsync -r`, so they get fresh modification times), refresh their records in the scene-checksum file
+after checking that the contents are unchanged. A chunk refuses a checkpoint made with other composition settings,
+code, pair products or catalogue; changing any of these means composing again from the start (or from the last chunk
+before the change, after removing the later chunks).
+
 A run database records the configuration and code hashes it was prepared with and
 refuses a different checkout, so finish a run with the checkout that prepared it, or
 prepare a new run against the same shared pair store to reuse its compatible pair

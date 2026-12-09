@@ -132,8 +132,32 @@ SIC checksum, and pair identity is verified. The producer implementation hashes 
 to equal the composing code's hash, so composition and publication code can evolve without invalidating completed GPU
 measurements.
 
-The command writes these files atomically:
+## Chunks, checkpoints and resume
+
+Composition runs in chunks of time; one pass over a period is one chunk. Each chunk is written to
+`<output>/chunks/<end time, e.g. 20210101T000000Z>/` (the last chunk of a composition: `chunks/end/`):
 
 - `trajectory-points-v1.parquet`, with created and observed rows;
 - `trajectory-extensions-qc-v1.parquet`, with only directly measured source-to-target extensions;
-- `composition-manifest-v1.json`, written last as the completion marker.
+- `checkpoint/` (all but the last chunk): what the next chunk continues from, as Parquet tables;
+- `composition-manifest-v1.json`, the completion marker.
+
+A chunk is built in a hidden folder and put in place with one rename, so a chunk folder is either complete or absent; a
+folder left by a killed run is removed and its chunk composed again. The checkpoint holds the pairs from composed
+images to later ones (the positions they were sampled at and their samples), the latest observation, its source and the
+recent observations of every trajectory such a pair can still continue, and the rows of the last 96 hours, which a
+later observation may still replace (dead-end fallback, same visit). A chunk therefore writes the rows up to about four
+days before its end; the next chunk writes the rest. Concatenated in order, the chunks' tables are those of one pass,
+row for row.
+
+Rows are held for `routing.candidate_maximum_elapsed_hours` (96 h), the longest pair planning allows. Each chunk plans
+its own pairs from its images and those up to 96 h after its end, which gives the pairs of a plan of the whole
+catalogue. A trajectory that no planned pair can continue any more is forgotten, so memory follows the trajectories
+alive.
+
+A chunk starts only from a checkpoint made with the same composition settings (the configuration without input and
+output paths and performance settings), the same composition code (every module composition imports), the same pair
+products (matching fingerprint) and the same catalogue before the checkpoint; anything else is refused with the
+difference named. The manifest of each chunk records these, the chunk's start and end, the time before which every
+extension is written (`rows_complete_before_utc`), the range of its extension end times and the checksum of the
+previous chunk's manifest.

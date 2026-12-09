@@ -7,7 +7,8 @@ one year of a longer one), with a `manifest.json`. The format deliberately follo
 and build/validate commands, so that users and readers handle both alike. The observation variables differ because the pipelines
 record different things. This branch does not import the ORB code; the two publishers are independent.
 
-It reads only `trajectory-extensions-qc-v1.parquet` and `composition-manifest-v1.json` of the composition, never scores, filters or
+It reads only the `trajectory-extensions-qc-v1.parquet` and `composition-manifest-v1.json` of the composition's chunks that hold
+extensions ending in the window, never scores, filters or
 alters an extension, and leaves out what an ordinary data user does not need: internal trajectory and pair ids, quality-control
 bookkeeping, rejected extensions, created-only and dormant points and local paths.
 
@@ -18,7 +19,7 @@ are core dependencies):
 
 ```bash
 python -m limosat.publish build \
-  --source /path/to/primary-composition \         # trajectory-extensions-qc-v1.parquet + composition-manifest-v1.json
+  --source /path/to/primary-composition \         # the composition folder (limosat compose): chunks/<chunk>/
   --output-dir /path/to/staging/limosat_eloftr_v1 \
   --release-id limosat_eloftr_v1 \
   --metadata netcdf_metadata.json \               # title, summary, creators (ORCID), licence, acknowledgement; optional
@@ -94,7 +95,12 @@ To join files, join on `trajectory_id` and keep one row per (`trajectory_id`, `t
 (a carried-in observation also appears, with its displacement, in the file where it ended). A seed whose first displacement ends in
 the next window is published only as a carried-in row of that file. `time_coverage_start`/`time_coverage_end` cover the file's own
 observations; the global attributes `window_start`, `window_end` (`none` if open) and `carried_in_observations` describe the window,
-and the manifest counts the displacements left out because they end outside it.
+and the manifest counts the rejected displacements that end in it.
+
+A year is built from the chunks of the composition that hold displacements ending in it (also the first chunk of the next
+year, which writes the last days of this one), so the composition must have reached the window's end: a build stops with an
+error while the last chunk's `rows_complete_before_utc` is before `--window-end`. Built from chunks or from one pass, a year's
+file is the same.
 
 ### Observations and gaps
 

@@ -32,13 +32,16 @@ planning counts. Earlier databases are rejected; there is no migration.
 
 ## Primary composition (Parquet, version 1)
 
-`compose` writes `trajectory-points-v1.parquet` (trajectory ID, image, UTC
+`compose` writes, for each chunk under `chunks/<end time>/` (see composition.md), `trajectory-points-v1.parquet` (trajectory ID, image, UTC
 time, state `created` or `observed`, position basis `seed_grid` or
 `primary_pair_field`, x/y in EPSG:3413 metres, source pair, agreeing matches,
 support radius, maximum residual), `trajectory-extensions-qc-v1.parquet` (one row
 per measured source-to-target link with its QC attributes; `pair_kind` is always
 `primary`), and
-`composition-manifest-v1.json` last. The manifest records the configuration SHA256,
+`composition-manifest-v1.json` last, and except for the last chunk a `checkpoint/` folder (Parquet tables of the
+carried state: `pairs`, `pair-positions`, `pair-samples`, `trajectories`, `held-points`, `held-extensions`, `dropped`;
+checkpoint schema 1). The manifest records the configuration SHA256, the composition settings and code digests,
+the chunk (start, end, previous manifest checksum, plan and catalogue digests, `rows_complete_before_utc`),
 the matching fingerprint, the producer code hashes, a checksum of the ordered pair
 product set, counts and file checksums. Parquet files carry the schema name, run
 ID, configuration SHA256, CRS, units and time zone as metadata.
