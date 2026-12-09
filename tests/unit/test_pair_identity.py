@@ -35,7 +35,7 @@ MATCHING_MODULES = (
     "efficientloftr.py", "field.py", "imagery.py", "models.py", "pairs.py",
     "routing.py", "surface.py", "tile_gates.py",
 )
-# f913a2d0: a missing SIC file is an error instead of a silently disabled gate (products unchanged).
+# a2398b6e: a missing SIC file falls back to the nearest day within three (recorded), else is an error; products unchanged where the file exists.
 MATCHING_MODULES_SHA256 = "f9d09a3b7f36a632e7fd88a2716c9b36e5b559d51c1cc34ffc6b4e9cc5e26463"
 
 

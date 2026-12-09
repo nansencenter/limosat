@@ -141,13 +141,15 @@ def test_physics_gate_requires_reachable_valid_support():
     assert gate.reason == "no_physics_reachable_valid_overlap"
 
 
-def test_a_missing_sic_day_is_an_error(tmp_path):
+def test_a_missing_sic_day_uses_the_nearest_day_within_three_else_is_an_error(tmp_path):
     """Without a SIC file the open-water tile gate would silently be off for the pair."""
     import pytest
     from datetime import datetime
 
     (tmp_path / "ice_conc_nh_polstere-100_multi_202003031200.nc").write_bytes(b"")
     index = SicFileIndex(tmp_path)
-    assert index.resolve(datetime(2020, 3, 4), 1).name.endswith("202003031200.nc")
-    with pytest.raises(FileNotFoundError, match="2020-03-06"):
-        index.resolve(datetime(2020, 3, 6), 1)
+    assert index.resolve_with_offset(datetime(2020, 3, 4), 1)[1] == -1
+    assert index.resolve_with_offset(datetime(2020, 3, 6), 1)[1] == -3
+    assert index.resolve_with_offset(datetime(2020, 3, 1), 1)[1] == 2
+    with pytest.raises(FileNotFoundError, match="2020-03-07"):
+        index.resolve(datetime(2020, 3, 7), 1)

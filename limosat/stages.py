@@ -10,6 +10,7 @@ from .catalog import ImageCatalogue, load_catalogue
 from .compose import compose_primary
 from .config import RunConfig
 from .efficientloftr import EfficientLoFTR
+from .inputs import check_inputs
 from .pair_identity import write_scene_checksums
 from .pair_products import PairProductStore
 from .pairs import PairProcessor
@@ -54,7 +55,8 @@ class RunStages:
         return self._pair_products
 
     def prepare(self) -> dict:
-        """Freeze the catalogue and candidate image-pair plan in SQLite."""
+        """Check the inputs, then freeze the catalogue and candidate image-pair plan in SQLite."""
+        input_check = check_inputs(self.config, self.catalogue)
         plan = run_plan(self.config, self.catalogue)
         store = RunStore(self.config)
         store.register_catalogue(self.catalogue)
@@ -67,6 +69,7 @@ class RunStages:
             else None
         )
         return {
+            "input_check": input_check,
             "scene_checksums": checksums,
             "catalogue_images": len(self.catalogue.records),
             "candidate_pairs": len(plan.pairs),
