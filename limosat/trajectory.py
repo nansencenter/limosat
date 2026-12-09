@@ -393,7 +393,7 @@ def compose_batches(
     for pair in carried.pairs if carried is not None else ():
         indexed.append((step_of(pair.spec.source_image_id), step_of(pair.target_image_id), pair.spec))
     for source, target, spec in indexed:
-        if image_seconds[target] - image_seconds[source] > hold_seconds:
+        if (image_times[target] - image_times[source]).total_seconds() > hold_seconds:
             raise ValueError(f"pair {spec.pair_id} is longer than rows are held ({hold_seconds} s)")
     indexed.sort(key=lambda item: (item[1], item[0], item[2].pair_id))
     incoming_by_target: dict[int, list[tuple[int, int, PairSpec]]] = {}
