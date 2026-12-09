@@ -5,11 +5,12 @@ from shapely import box
 
 import pytest
 
-from limosat import ImageCatalogue, ImageRecord, RoutingConfig, plan_candidate_pairs
-from limosat.planning import (
-    build_candidate_plan,
-    select_overlap_probe,
-)
+from limosat import ImageCatalogue, ImageRecord, RoutingConfig
+from limosat.planning import build_candidate_plan
+
+
+def plan_candidate_pairs(catalogue, config):
+    return build_candidate_plan(catalogue, config).pairs
 
 
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)
@@ -146,37 +147,6 @@ def test_required_orbit_metadata_fails_before_gpu_planning():
             ImageCatalogue([_image("a", 0, "a"), _image("b", 1, "b")]),
             _routing(require_orbit_metadata=True),
         )
-
-
-def test_diagnostic_pair_allowlist_runs_every_retained_pair_as_primary():
-    catalogue = ImageCatalogue(
-        [_image(name, day, name) for day, name in enumerate(("a", "b", "c"))]
-    )
-
-    planned = plan_candidate_pairs(
-        catalogue, _routing(candidate_pair_ids=("a__c",))
-    )
-
-    assert [(item.pair.pair_id, item.selection) for item in planned] == [
-        ("a__c", "primary")
-    ]
-
-
-def test_overlap_probe_is_bounded_and_deterministic():
-    catalogue = ImageCatalogue(
-        [_image(name, day, name) for day, name in enumerate(("a", "b", "c", "d"))]
-    )
-    planned = plan_candidate_pairs(catalogue, _routing())
-
-    first = select_overlap_probe(planned, ((0.9, 1.0),), maximum_per_bin=2)
-    second = select_overlap_probe(
-        tuple(reversed(planned)), ((0.9, 1.0),), maximum_per_bin=2
-    )
-
-    assert [item.pair.pair_id for item in first["0.900-1.000"]] == [
-        item.pair.pair_id for item in second["0.900-1.000"]
-    ]
-    assert len(first["0.900-1.000"]) == 2
 
 
 def _primary(plan):

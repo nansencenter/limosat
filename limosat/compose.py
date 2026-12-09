@@ -49,8 +49,7 @@ def compose_primary(
             raise FileExistsError(path)
 
     # One physical bound: the matcher's maximum speed (43.2 km/day in production). Matching
-    # already discards faster matches, so this only catches interpolation or fallback outliers
-    # (none in 1-8 Mar 2020); the former second limit of 60 km/day never applied.
+    # already discards faster matches, so this only catches interpolation or fallback outliers.
     speed = config.matcher.maximum_speed_m_per_day
     qc = qc_config or ExtensionQCConfig(configured_speed_m_per_day=speed, hard_speed_m_per_day=speed)
     catalogue = load_catalogue(config.catalogue, config.analysis_epsg)

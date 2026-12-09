@@ -434,33 +434,33 @@ def compose_batches(
                     )
                 )
 
-        if trajectory_config.add_as_coverage_enters:
-            candidates = _outgoing_points(outgoing_by_source.get(step, ()), nodes)
-            if seed_filter_factory is not None and len(candidates):
-                candidates = candidates[
-                    np.asarray(seed_filter_factory(image)(candidates), dtype=bool)
-                ]
-            occupancy = _active_positions(positions[step])
-            if len(candidates):
-                occupancy = np.vstack([occupancy, _predicted_positions(
-                    outgoing_samples, step, ordered_images, latest_step, positions[step],
-                    candidates, trajectory_config.new_point_exclusion_radius_m,
-                )])
-            for xy in _exclude_occupied(
-                candidates,
-                occupancy,
-                trajectory_config.new_point_exclusion_radius_m,
-            ):
-                identity = trajectory_id(image.image_id, xy)
-                if identity in identities:
-                    continue
-                identities.add(identity)
-                positions[step][identity] = xy
-                latest_step[identity] = step
-                _observed(observed_steps, identity, step, ordered_images, hold_seconds)
-                points.append(
-                    _point(identity, image, "created", "seed_grid", xy, None)
-                )
+        candidates = _outgoing_points(outgoing_by_source.get(step, ()), nodes)
+        if seed_filter_factory is not None and len(candidates):
+            candidates = candidates[
+                np.asarray(seed_filter_factory(image)(candidates), dtype=bool)
+            ]
+        occupancy = _active_positions(positions[step])
+        if len(candidates):
+            occupancy = np.vstack([occupancy, _predicted_positions(
+                outgoing_samples, step, ordered_images, latest_step, positions[step],
+                candidates, trajectory_config.new_point_exclusion_radius_m,
+            )])
+        for xy in _exclude_occupied(
+            candidates,
+            occupancy,
+            trajectory_config.new_point_exclusion_radius_m,
+        ):
+            identity = trajectory_id(image.image_id, xy)
+            if identity in identities:
+                continue
+            identities.add(identity)
+            positions[step][identity] = xy
+            latest_step[identity] = step
+            _observed(observed_steps, identity, step, ordered_images, hold_seconds)
+            points.append(
+                _point(identity, image, "created", "seed_grid", xy, None)
+            )
+
         # The image is complete: sample every pair leaving it at its positions.
         if outgoing_by_source.get(step):
             identities_here = tuple(sorted(positions[step]))
@@ -499,27 +499,6 @@ def trajectory_id(seed_image_id: str, xy_m: np.ndarray) -> str:
     xy = np.asarray(xy_m, dtype=np.float64)
     encoded = f"{seed_image_id}|{xy[0]:.3f}|{xy[1]:.3f}".encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:20]
-
-
-def _supported_continuations(
-    incoming: Sequence[tuple[int, int, FieldEdge]],
-    positions: Sequence[dict[str, np.ndarray]],
-    identities: Sequence[str],
-    field_config: FieldConfig,
-    *,
-    target_validity: TargetValidity | None = None,
-) -> dict[str, _Continuation]:
-    """Best continuation per identity over in-memory incoming pair fields."""
-    identity_set = set(identities)
-    samples = []
-    for source_step, _target_step, edge in incoming:
-        eligible = tuple(sorted(identity_set.intersection(positions[source_step])))
-        if not eligible:
-            continue
-        queries = np.vstack([positions[source_step][identity] for identity in eligible])
-        samples.append((source_step, edge.field.source_time_utc,
-                        sample_edge(edge, eligible, queries, field_config, target_validity), edge))
-    return _choose(samples)
 
 
 def _continuation_key(candidate: _Continuation) -> tuple:

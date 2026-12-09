@@ -146,7 +146,7 @@ if [[ -n "$stage" ]]; then
 fi
 echo "${start_at}_job=$(submit_stage "$start_at" "")"
 if [[ "$dry_run" == 1 ]]; then
-  # Shows the GPU request prepare would make for this week's 2,418 primary pairs.
+  # Shows the GPU request prepare would make for an example of 2,418 primary pairs.
   pairs=2418
   submit_stage primary-pairs "<prepare>" > /dev/null
 fi

@@ -24,7 +24,9 @@ from limosat import (
 )
 from limosat.compose import compose_primary
 from limosat.imagery import TargetPixelValidity
-from limosat.trajectory import _supported_continuations, iter_global_trajectory_batches
+from limosat.trajectory import iter_global_trajectory_batches
+
+from continuations import _supported_continuations
 
 
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)

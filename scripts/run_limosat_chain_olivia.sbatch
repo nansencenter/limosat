@@ -5,8 +5,7 @@
 #   prepare (CPU: plan, catalogue, scene checksums) -> primary-pairs (GPU array) -> primary-compose (CPU)
 # Each GPU task runs LIMOSAT_PROCESSES_PER_GPU matcher processes: pair work is mostly CPU-side tile sampling and
 # field fitting, so one process keeps an H200 only ~15 % busy. Olivia GPUs are in Exclusive_Process mode, so the
-# processes share the GPU through an MPS daemon started by the task. On the January 2020 test week, 8 processes ran
-# 5.5x faster than one with bit-identical pair products; 10 ran 6.3x (GPU 86 % busy, 60 GB), 12 and 14 no faster.
+# processes share the GPU through an MPS daemon started by the task; pair products are identical to one process.
 # GPU arrays are sized and time-limited from their pair count (see submit_chain_olivia.sh).
 # STOP_AFTER=primary-pairs (at submission) matches only; compose later with --start-at primary-compose.
 
