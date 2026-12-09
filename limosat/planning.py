@@ -351,13 +351,15 @@ def select_overlap_probe(
     return selected
 
 
-def _footprint(image: ImageRecord) -> BaseGeometry | None:
+def _footprint(image: ImageRecord) -> BaseGeometry:
+    """The catalogue footprint, else the one traced from the scene file. A scene that cannot be
+    read is an error: skipping it would plan (and cache) a period without it."""
     if image.footprint is not None:
         return image.footprint
     try:
         return projected_footprint(image.path)
-    except (OSError, ValueError):
-        return None
+    except (OSError, ValueError) as error:
+        raise FileNotFoundError(f"scene footprint unavailable (file missing or unreadable): {image.path}") from error
 
 
 def _overlap_area(source: BaseGeometry, target: BaseGeometry) -> float:

@@ -70,17 +70,17 @@ class SicFileIndex:
         if not self._by_day:
             raise ValueError(f"no supported OSI SAF SIC files found below {self.root}")
 
-    def resolve(
-        self, acquisition_time: datetime | None, maximum_age_days: int = 1
-    ) -> Path | None:
-        if acquisition_time is None:
-            return None
+    def resolve(self, acquisition_time: datetime, maximum_age_days: int = 1) -> Path:
+        """The SIC file of the acquisition day or up to ``maximum_age_days`` before. None is an
+        error: without it the open-water gate would silently be off for the pair."""
         day = acquisition_time.date()
         for age in range(maximum_age_days + 1):
             path = self._by_day.get(day - timedelta(days=age))
             if path is not None:
                 return path
-        return None
+        raise FileNotFoundError(
+            f"no OSI SAF SIC file for {day.isoformat()} or the {maximum_age_days} day(s) before under {self.root}"
+        )
 
 
 def load_sic_field(path: str | Path) -> SicField:
