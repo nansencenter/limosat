@@ -347,6 +347,18 @@ def cmd_run(a):
         if outs:
             todo.append((name, outs))
     say(f"start: {len(todo)} settings to do, {sum(len(o) for _, o in todo)} pair runs, {a.workers} workers")
+    try:
+        _run_loop(todo, pairs, jobs, done, say)
+    finally:   # an exception in the main loop (e.g. disk quota) must not leave the GPU workers waiting forever
+        for w in workers:
+            if w.is_alive():
+                w.terminate()
+    say("all settings done")
+
+
+def _run_loop(todo, pairs, jobs, done, say):
+    from concurrent.futures import ProcessPoolExecutor
+    pending = {}
     with ProcessPoolExecutor(8) as pool:
         it = iter(todo)
         t_start = time.time()
@@ -373,11 +385,6 @@ def cmd_run(a):
                 del pending[setting]
                 shutil.rmtree(T3 / "render" / setting, ignore_errors=True)
                 say(f"{setting}: done ({(time.time() - t_start) / 60:.1f} min since start)")
-    for _ in workers:
-        jobs.put(None)
-    for w in workers:
-        w.join()
-    say("all settings done")
 
 
 def cmd_render(a):
