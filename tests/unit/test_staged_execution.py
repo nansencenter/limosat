@@ -278,3 +278,12 @@ def test_pair_stage_rejects_changed_registered_catalogue_metadata(tmp_path):
 
     with pytest.raises(ValueError, match="catalogue image metadata changed"):
         RunStages(cfg, changed, Processor()).process_pairs()
+
+
+def test_prepare_stops_on_missing_scene_files_before_planning(tmp_path):
+    cfg = config(tmp_path)
+    images = catalogue(tmp_path)
+    (tmp_path / "b.tif").unlink()
+    with pytest.raises(FileNotFoundError, match=r"1 of 3 scene files missing(.|\n)*b\.tif"):
+        RunStages(cfg, images, Processor()).prepare()
+    assert not (tmp_path / "state.sqlite").exists()

@@ -123,24 +123,18 @@ class PairProcessor:
         ancillary_inputs: dict[str, str] = {}
         source_sic = target_sic = None
         if self.sic_index is not None:
-            source_path = self.sic_index.resolve(
-                pair.source.time_utc, self.config.open_water.maximum_age_days
-            )
-            target_path = self.sic_index.resolve(
-                pair.target.time_utc, self.config.open_water.maximum_age_days
-            )
-            if source_path is not None:
-                source_sic = load_sic_field(source_path)
-                ancillary_inputs[str(source_path)] = sic_file_sha256(source_path)
-            if target_path is not None:
-                target_sic = load_sic_field(target_path)
-                ancillary_inputs[str(target_path)] = sic_file_sha256(target_path)
-            diagnostics["source_sic_status"] = (
-                "loaded" if source_path is not None else "missing_or_stale"
-            )
-            diagnostics["target_sic_status"] = (
-                "loaded" if target_path is not None else "missing_or_stale"
-            )
+            age = self.config.open_water.maximum_age_days
+            for role, image in (("source", pair.source), ("target", pair.target)):
+                path, offset = self.sic_index.resolve_with_offset(image.time_utc, age)
+                ancillary_inputs[str(path)] = sic_file_sha256(path)
+                if role == "source":
+                    source_sic = load_sic_field(path)
+                else:
+                    target_sic = load_sic_field(path)
+                # A day outside the usual rule (same day or up to ``age`` before) is recorded.
+                diagnostics[f"{role}_sic_status"] = (
+                    "loaded" if -age <= offset <= 0 else f"nearest_day_{offset:+d}"
+                )
         else:
             diagnostics["source_sic_status"] = "disabled"
             diagnostics["target_sic_status"] = "disabled"

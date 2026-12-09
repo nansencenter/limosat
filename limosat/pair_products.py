@@ -109,7 +109,7 @@ class PairProductStore:
                 path = self._sic_index.resolve(
                     image.time_utc, self.config.open_water.maximum_age_days
                 )
-                sic[role] = None if path is None else sic_file_sha256(path)
+                sic[role] = sic_file_sha256(path)
         return {
             "scene_sha256": {
                 "source": self.scene_checksums.sha256(pair.source),

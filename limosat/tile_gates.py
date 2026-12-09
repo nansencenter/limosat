@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import warnings
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from pyproj import Transformer
 from rasterio import Affine
 from rasterio.errors import NotGeoreferencedWarning, RasterioIOError
 from rasterio.transform import rowcol
+
+LOGGER = logging.getLogger(__name__)
 
 
 SIC_FILENAME_RE = re.compile(
@@ -49,6 +52,19 @@ class OpenWaterEvidence:
     maximum_sic_percent: float | None
 
 
+# A missing ancillary day (OSI SAF SIC, AMSR2 ASI) is replaced by the nearest day this far
+# away, with a warning and a record in the pair diagnostics; beyond it the run stops.
+ANCILLARY_FALLBACK_DAYS = 3
+
+
+def nearest_day_offsets(maximum_days: int) -> list[int]:
+    """Day offsets nearest first, earlier before later: 0, -1, 1, -2, 2, ..."""
+    offsets = [0]
+    for days in range(1, maximum_days + 1):
+        offsets += [-days, days]
+    return offsets
+
+
 class SicFileIndex:
     """Resolve daily OSI SAF files without rescanning for every image pair."""
 
@@ -69,17 +85,33 @@ class SicFileIndex:
             self._by_day[day] = path.resolve()
         if not self._by_day:
             raise ValueError(f"no supported OSI SAF SIC files found below {self.root}")
+        self._warned: set[date] = set()
 
     def resolve(self, acquisition_time: datetime, maximum_age_days: int = 1) -> Path:
-        """The SIC file of the acquisition day or up to ``maximum_age_days`` before. None is an
-        error: without it the open-water gate would silently be off for the pair."""
+        """The SIC file for an acquisition; see ``resolve_with_offset``."""
+        return self.resolve_with_offset(acquisition_time, maximum_age_days)[0]
+
+    def resolve_with_offset(
+        self, acquisition_time: datetime, maximum_age_days: int = 1
+    ) -> tuple[Path, int]:
+        """The SIC file of the acquisition day or up to ``maximum_age_days`` before; if none,
+        the nearest day within ``ANCILLARY_FALLBACK_DAYS`` either side (logged). Also returns
+        the day offset used. Nothing in reach is an error: without a file the open-water gate
+        would silently be off for the pair."""
         day = acquisition_time.date()
         for age in range(maximum_age_days + 1):
             path = self._by_day.get(day - timedelta(days=age))
             if path is not None:
-                return path
+                return path, -age
+        for offset in nearest_day_offsets(ANCILLARY_FALLBACK_DAYS):
+            path = self._by_day.get(day + timedelta(days=offset))
+            if path is not None:
+                if day not in self._warned:
+                    self._warned.add(day)
+                    LOGGER.warning("OSI SAF SIC for %s missing: using %s (%+d days)", day, path.name, offset)
+                return path, offset
         raise FileNotFoundError(
-            f"no OSI SAF SIC file for {day.isoformat()} or the {maximum_age_days} day(s) before under {self.root}"
+            f"no OSI SAF SIC file within {ANCILLARY_FALLBACK_DAYS} days of {day.isoformat()} under {self.root}"
         )
 
 
