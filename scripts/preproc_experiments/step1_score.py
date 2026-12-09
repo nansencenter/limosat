@@ -63,6 +63,39 @@ def coherent(run):
     return out
 
 
+_SIC = {}
+
+
+def _sic_nodes(npz, meta):
+    """ASI concentration at the field nodes (source day), cached per pair (same grid for every arm)."""
+    key = meta["pair_id"]
+    if key not in _SIC:
+        from datetime import datetime
+        from limosat.surface import AsiConcentration
+        global _ASI
+        if "_ASI" not in globals():
+            _ASI = AsiConcentration((("/Data/sat/seachu/auxdata/bremen_asi_amsr2/n3125/v5.4", "n3125"),))
+        xy = np.load(npz)["source_xy_m"]
+        day = datetime.strptime(meta["source_image_id"].split("_")[4][:8], "%Y%m%d")
+        _SIC[key] = _ASI.sample(xy[:, 0], xy[:, 1], day)
+    return _SIC[key]
+
+
+def by_sic(lo, hi):
+    """Share of sea nodes with ASI in [lo, hi] % that have an estimate; pairs without such nodes are skipped."""
+    def measure(run):
+        out = {}
+        for m in (EXP / "runs" / run / "work/pair-products/primary").glob("*.json"):
+            meta = json.loads(m.read_text()); npz = m.with_suffix(".npz")
+            d = np.load(npz)
+            sic = _sic_nodes(npz, meta)
+            sel = ~_land(d["source_xy_m"]) & (sic >= lo) & (sic <= hi)
+            if sel.sum() >= 20:
+                out[meta["pair_id"]] = float(d["available"][sel].mean())
+        return out
+    return measure
+
+
 def table(a, measure, label, rng):
     print(f"\n{label}")
     print(f"{'window':6s} {'aoi':24s} {'pairs':>5s} {a.ref:>9s} {a.arm:>10s} {'diff pp':>7s} {'95% CI':>16s} {'better':>6s}")
@@ -91,11 +124,16 @@ def main():
     p.add_argument("--ref", default="vae"); p.add_argument("--arm", default="fixmix_pf")
     p.add_argument("--windows", default="jan,jun,jul,aug,sep,oct")
     p.add_argument("--coherent", action="store_true")
+    p.add_argument("--sic", action="store_true", help="split by AMSR2 ASI: ice (>= 50 %%), MIZ (15-50 %%), water (<= 5 %%)")
     a = p.parse_args()
     rng = np.random.default_rng(0)
     table(a, coverage, "coverage (all estimates; land nodes excluded)", rng)
     if a.coherent:
         table(a, coherent, "neighbour-coherent coverage (land nodes excluded)", rng)
+    if a.sic:
+        table(a, by_sic(50, 100), "coverage on ice (ASI >= 50 %)", rng)
+        table(a, by_sic(15, 50), "coverage in the marginal zone (ASI 15-50 %)", rng)
+        table(a, by_sic(0, 5), "estimates on open water (ASI <= 5 %; should stay near 0)", rng)
 
 
 if __name__ == "__main__":
