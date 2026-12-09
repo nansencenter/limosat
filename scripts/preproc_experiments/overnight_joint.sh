@@ -16,43 +16,31 @@ AOIS="R2-north-greenland-pack P1-fram P4-nansen-barents"
 free_gb() { df -BG --output=avail "$1" | tail -1 | tr -dc 0-9; }
 say() { echo "== $(date +%T) $*"; }
 
-# 1. step 1
-for k in $(seq 1 240); do grep -qE "STEP1 DONE|STOP" "$EXP/logs/step1.log" && break; sleep 60; done
-grep -q "STEP1 DONE" "$EXP/logs/step1.log" || say "WARNING step 1 did not report DONE; continuing"
-say "step 1 scores"
-"$LIMOSAT_PY" "$here/step1_score.py" --coherent > "$EXP/scores/step1.txt" 2>&1
-grep -v -i warn "$EXP/scores/step1.txt"
-for w in jun oct; do
-  "$LIMOSAT_PY" "$here/spatial_gain.py" $w "$EXP/tmp/spatial_gain_$w.png" --aoi R2-north-greenland-pack --aoi P1-fram \
-    --aoi P4-nansen-barents > /dev/null 2>&1 || say "FAILED map $w"
-done
-"$LIMOSAT_PY" "$here/spatial_gain.py" jan "$EXP/tmp/spatial_gain_jan.png" > /dev/null 2>&1 || say "FAILED map jan"
-
-# 2. storage
-say "storage before: Home $(free_gb /Home/seachu) GB fs, /Data/limosat $(free_gb /Data/limosat) GB"
-find "$DL/passes" -path "*/vae/*.tiff" -delete
-for aoi in $AOIS; do
-  for arm in t_hh t_hv t_hh1 t_hv1 adapter_v1; do find "$EXP/passes/aug/$aoi/$arm" -name "*.tiff" -delete 2>/dev/null; done
-done
-for arm in hh hh_ia hh_ia_lee hvtex_ia vae_hvtex; do
-  find "$EXP/passes/jan/P2-beaufort-shear/$arm" -name "*.tiff" -delete 2>/dev/null
-done
-say "storage after: /Data/limosat $(free_gb /Data/limosat) GB"
-
+# 1-2 ran at 15:52 (step-1 scores + maps; vae images deleted). Deletions on /Data/limosat only free space when the
+# NFS snapshots holding them rotate out (hourly x6, anti-ransomware ~3 x 4.5 h), so every write step waits for space.
+# Jan fixmix_pf and raw-case images are no longer needed (scored, figures made): delete so they free later tonight.
+find "$DL/passes/jan" "$DL/passes/rawb" "$DL/passes/rawf" "$DL/passes/rawg" -name "*.tiff" -delete 2>/dev/null
+need() {  # GB LABEL: wait up to 8 h for free space
+  local k
+  for k in $(seq 1 48); do (( $(free_gb /Data/limosat) >= $1 )) && return 0
+    (( k == 1 )) && say "waiting for $1 GB on /Data/limosat ($2), free $(free_gb /Data/limosat) GB"; sleep 600; done
+  say "STOP no space for $2"; return 1
+}
 # 3. channels
 stream() {  # WINDOW
   for aoi in $AOIS; do
-    if (( $(free_gb /Data/limosat) < 2 )); then say "STOP streaming $1 $aoi: /Data/limosat nearly full"; return 1; fi
+    need 2 "stream $1 $aoi" || return 1
     say "stream $1 $aoi no-CLAHE channels"
     "$LIMOSAT_PY" "$here/stream_aoi.py" "$here/cases_seasons.json" "$1" "$aoi" --workers 20 --batch-frames 12 \
       --arms hh_ia_noclahe,hvtex_ia_noclahe > /dev/null 2>&1 || say "FAILED stream $1 $aoi"
   done
   say "free /Data/limosat $(free_gb /Data/limosat) GB"
 }
-stream jun; stream sep
+stream jun
 
-# 4. training (both at once; ~1 h each)
+# 4. training (both at once) on jun + aug; sep dropped to save space and time
 say "index"
+export JOINT_TRAIN_WINDOWS=jun,aug
 "$LIMOSAT_PY" "$here/train_joint.py" index 2>&1 | grep -vi warn
 "$LIMOSAT_PY" "$here/train_joint.py" train --mode frozen --out adp_v1 > "$EXP/logs/train_adp_v1.log" 2>&1 &
 p1=$!
@@ -65,10 +53,8 @@ tail -2 "$EXP/train/adp_v1.log" "$EXP/train/jnt_v1.log"
 
 # 5. held-out test, one window at a time (render, runs, compact, drop the rendered images)
 for w in jul oct; do
-  if (( $(free_gb /Data/limosat) < 3 )); then   # training channels of jun/sep are regenerable
-    say "freeing jun/sep no-CLAHE channels"; find "$DL/passes/jun" "$DL/passes/sep" -path "*noclahe/*.tiff" -delete
-  fi
   for name in adp_v1 jnt_v1; do
+    need 2 "render $name $w" || continue
     say "render $name $w"
     "$LIMOSAT_PY" "$here/train_joint.py" render --name $name --windows $w 2>&1 | grep -vi warn
     for aoi in $AOIS; do

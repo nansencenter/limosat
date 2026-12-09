@@ -30,7 +30,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 EXP = Path(os.environ.get("EXP", "/Home/seachu/eloftr-preproc-exp"))
 TR = EXP / "train"
 AOIS = ("R2-north-greenland-pack", "P1-fram", "P4-nansen-barents")
-TRAIN_WINDOWS, TEST_WINDOWS = ("jun", "aug", "sep"), ("jul", "oct")
+TRAIN_WINDOWS = tuple(os.environ.get("JOINT_TRAIN_WINDOWS", "jun,aug,sep").split(","))
+TEST_WINDOWS = ("jul", "oct")
 CH = ("hh_ia_noclahe", "hvtex_ia_noclahe", "fixmix_pf")
 P, PX, CELL = 512, 80.0, 8
 G = P // CELL
