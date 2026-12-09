@@ -10,9 +10,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
+import shapely
 from pyproj import Transformer
 from shapely import from_wkt
-from shapely.geometry import shape
+from shapely.geometry import Point, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import transform
 
@@ -28,6 +29,10 @@ class ImageRecord:
     footprint: BaseGeometry | None = None
     platform: str | None = None
     absolute_orbit: int | None = None
+    # Stitched passes: (footprint, acquisition time) of each frame, earliest first. A position
+    # takes the time of the first frame that covers it (the frame its pixels came from), so
+    # point times stay as exact as with frames; an empty tuple means one time for the image.
+    frame_times: tuple[tuple[BaseGeometry, datetime], ...] = ()
 
     def __post_init__(self) -> None:
         if not self.image_id.strip():
@@ -38,6 +43,15 @@ class ImageRecord:
             raise ValueError("image chronology must be timezone-aware")
         object.__setattr__(self, "time_utc", self.time_utc.astimezone(timezone.utc))
         object.__setattr__(self, "path", Path(self.path).expanduser().resolve())
+        if self.frame_times:
+            frames = []
+            for footprint, time_utc in self.frame_times:
+                if time_utc.tzinfo is None or time_utc.utcoffset() is None:
+                    raise ValueError("frame times must be timezone-aware")
+                shapely.prepare(footprint)
+                frames.append((footprint, time_utc.astimezone(timezone.utc)))
+            frames.sort(key=lambda item: item[1])
+            object.__setattr__(self, "frame_times", tuple(frames))
         if self.platform is not None:
             platform = str(self.platform).strip().upper()
             if not platform:
@@ -48,6 +62,18 @@ class ImageRecord:
             if orbit <= 0:
                 raise ValueError("absolute_orbit must be positive")
             object.__setattr__(self, "absolute_orbit", orbit)
+
+    def time_at(self, xy_m) -> datetime:
+        """Acquisition time at a position: the image time, or for a stitched pass the time of
+        the first frame covering the position (the nearest frame if none does)."""
+        if not self.frame_times:
+            return self.time_utc
+        x, y = float(xy_m[0]), float(xy_m[1])
+        for footprint, time_utc in self.frame_times:
+            if shapely.intersects_xy(footprint, x, y):
+                return time_utc
+        point = Point(x, y)
+        return min(self.frame_times, key=lambda item: item[0].distance(point))[1]
 
     def same_acquisition_pass(self, other: "ImageRecord") -> bool:
         """Return true only for an identified platform and absolute orbit."""
@@ -156,6 +182,14 @@ def load_catalogue(path: str | Path, analysis_epsg: int = 3413) -> ImageCatalogu
         footprint = row.get("footprint")
         if footprint is not None and projector is not None:
             footprint = transform(projector, footprint)
+        frame_times = []
+        for frame in row.get("frames") or ():
+            if not isinstance(frame, dict):
+                continue  # a bare list of frame ids carries no timing
+            frame_footprint = shape(frame["footprint"])
+            if projector is not None:
+                frame_footprint = transform(projector, frame_footprint)
+            frame_times.append((frame_footprint, _parse_utc(str(frame["time_utc"]))))
         records.append(
             ImageRecord(
                 image_id=str(row["image_id"]),
@@ -165,6 +199,7 @@ def load_catalogue(path: str | Path, analysis_epsg: int = 3413) -> ImageCatalogu
                 footprint=footprint,
                 platform=_platform(row),
                 absolute_orbit=_absolute_orbit(row),
+                frame_times=tuple(frame_times),
             )
         )
     return ImageCatalogue(records)

@@ -289,32 +289,7 @@ def north_up_patch(
     sample_x = _interpolate_grid(columns.reshape(coarse_pixels, coarse_pixels), pixels)
     sample_y = _interpolate_grid(rows.reshape(coarse_pixels, coarse_pixels), pixels)
     finite = np.isfinite(sample_x) & np.isfinite(sample_y)
-    # Remap from the source window the samples fall in (plus a margin): cv2.remap needs
-    # sources under 32767 pixels a side (stitched passes are larger) and the result is the
-    # same, since every interpolation neighbour of a sample lies inside the window.
-    column0 = row0 = 0
-    source_image, source_mask = image, mask
-    if finite.any():
-        column0 = int(np.clip(math.floor(sample_x[finite].min()) - 2, 0, image.shape[1]))
-        row0 = int(np.clip(math.floor(sample_y[finite].min()) - 2, 0, image.shape[0]))
-        column1 = int(np.clip(math.ceil(sample_x[finite].max()) + 3, column0, image.shape[1]))
-        row1 = int(np.clip(math.ceil(sample_y[finite].max()) + 3, row0, image.shape[0]))
-        source_image = image[row0:row1, column0:column1]
-        source_mask = None if mask is None else mask[row0:row1, column0:column1]
-    safe_x = np.where(finite, sample_x - column0, -1).astype(np.float32)
-    safe_y = np.where(finite, sample_y - row0, -1).astype(np.float32)
-    if source_image.size == 0:
-        source_image = np.zeros((1, 1), image.dtype)
-        source_mask = None if mask is None else np.full((1, 1), 255, mask.dtype)
-        safe_x[:] = safe_y[:] = -2
-    patch = cv2.remap(
-        source_image,
-        safe_x,
-        safe_y,
-        interpolation=cv2.INTER_LINEAR,
-        borderMode=cv2.BORDER_CONSTANT,
-        borderValue=0,
-    )
+    patch = _remap_in_windows(image, sample_x, sample_y, finite, cv2.INTER_LINEAR, 0)
     valid = (
         finite
         & (sample_x >= 0)
@@ -323,18 +298,59 @@ def north_up_patch(
         & (sample_y <= image.shape[0] - 1)
     )
     if mask is not None:
-        sampled_mask = cv2.remap(
-            source_mask,
-            safe_x,
-            safe_y,
-            interpolation=cv2.INTER_NEAREST,
-            borderMode=cv2.BORDER_CONSTANT,
-            borderValue=255,
-        )
+        sampled_mask = _remap_in_windows(mask, sample_x, sample_y, finite, cv2.INTER_NEAREST, 255)
         valid &= sampled_mask < invalid_from
     patch = patch.astype(np.uint8, copy=False)
     patch[~valid] = 0
     return patch, valid
+
+
+REMAP_SOURCE_LIMIT_PX = 32_000  # cv2.remap needs sources under 32767 pixels a side
+
+
+def _remap_in_windows(image, sample_x, sample_y, finite, interpolation, border):
+    """``cv2.remap`` of ``image`` at the sample positions, from source windows.
+
+    Each call reads only the window its samples fall in (plus a margin), splitting the
+    output until every window is under ``REMAP_SOURCE_LIMIT_PX`` a side: stitched passes
+    are larger than cv2.remap accepts, and a pass-wide coarse patch samples all of one.
+    The result is the same as one remap, since every interpolation neighbour of a sample
+    lies inside its window."""
+    output = np.full(sample_x.shape, border, dtype=image.dtype)
+    blocks = [(slice(0, sample_x.shape[0]), slice(0, sample_x.shape[1]))]
+    while blocks:
+        rows, columns = blocks.pop()
+        inside = finite[rows, columns]
+        if not inside.any():
+            continue
+        x, y = sample_x[rows, columns], sample_y[rows, columns]
+        column0 = int(np.clip(math.floor(x[inside].min()) - 2, 0, image.shape[1]))
+        row0 = int(np.clip(math.floor(y[inside].min()) - 2, 0, image.shape[0]))
+        column1 = int(np.clip(math.ceil(x[inside].max()) + 3, column0, image.shape[1]))
+        row1 = int(np.clip(math.ceil(y[inside].max()) + 3, row0, image.shape[0]))
+        height, width = rows.stop - rows.start, columns.stop - columns.start
+        if max(row1 - row0, column1 - column0) > REMAP_SOURCE_LIMIT_PX and height * width > 1:
+            if height >= width:
+                middle = rows.start + height // 2
+                blocks += [(slice(rows.start, middle), columns), (slice(middle, rows.stop), columns)]
+            else:
+                middle = columns.start + width // 2
+                blocks += [(rows, slice(columns.start, middle)), (rows, slice(middle, columns.stop))]
+            continue
+        window = image[row0:row1, column0:column1]
+        if window.size == 0:
+            continue
+        output[rows, columns] = cv2.remap(
+            window,
+            # Round to float32 before the shift (exact) so the sub-pixel weights equal
+            # those of one remap of the whole image.
+            np.where(inside, x.astype(np.float32) - np.float32(column0), -1).astype(np.float32),
+            np.where(inside, y.astype(np.float32) - np.float32(row0), -1).astype(np.float32),
+            interpolation=interpolation,
+            borderMode=cv2.BORDER_CONSTANT,
+            borderValue=border,
+        )
+    return output
 
 
 def projected_coordinates(

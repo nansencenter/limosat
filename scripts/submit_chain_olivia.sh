@@ -7,7 +7,8 @@
 #   submit_chain_olivia.sh --stage S [--after J] [--pairs N]   (used by running stages) submit one stage, print its ID
 # A GPU stage for N pairs gets ceil(N / PAIRS_PER_GPU_TASK) one-GPU tasks (at most MAXIMUM_GPU_TASKS) and a time
 # limit of twice the expected run time at PAIRS_PER_GPU_HOUR, at least 30 minutes: short requests backfill sooner.
-# RUN_ROOT must hold control/config.json and control/catalogue.json from prepare_chain_olivia.py.
+# RUN_ROOT must hold control/config.json and control/frames.json (stitched passes, the default; the chain
+# starts with the stitch stage) or control/catalogue.json (--frames) from prepare_chain_olivia.py.
 set -euo pipefail
 
 stage=""
@@ -39,6 +40,12 @@ else
   run_root="${RUN_ROOT:?set RUN_ROOT}"
   config="$run_root/control/config.json"
   catalogue="$run_root/control/catalogue.json"
+  # Stitched passes (the default): the frozen input is the frame catalogue; the stitch stage writes
+  # control/catalogue.json from it before prepare.
+  if [[ -e "$run_root/control/frames.json" ]]; then
+    catalogue="$run_root/control/frames.json"
+    [[ "$start_at" != prepare || -e "$run_root/control/catalogue.json" ]] || start_at=stitch
+  fi
   official_repository="${ELOFTR_REPO:-$project_root/EfficientLoFTR}"
   checkpoint="${CHECKPOINT:-$project_root/checkpoints/efficientloftr/eloftr_outdoor.ckpt}"
   container="${CONTAINER:-/cluster/work/support/container/pytorch_nvidia_25.06_arm64.sif}"
@@ -57,7 +64,7 @@ else
   environment="$run_root/control/submit.env"
   if [[ "$dry_run" == 1 ]]; then
     environment="$run_root/control/submit.env.dry-run"
-  elif [[ -e "$environment" && "$start_at" == prepare ]]; then
+  elif [[ -e "$environment" && ( "$start_at" == prepare || "$start_at" == stitch ) ]]; then
     echo "run already submitted: $environment (use --start-at to continue it)" >&2
     exit 2
   elif [[ -e "$environment" ]]; then

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #SBATCH --nodes=1
 # One stage of the chained Parquet run on Olivia; each stage submits the next:
+#   stitch (CPU: frames -> acquisition passes; skipped with prepare_chain_olivia.py --frames) ->
 #   prepare (CPU: plan, catalogue, scene checksums) -> primary-pairs (GPU array) -> primary-compose (CPU)
 # Each GPU task runs LIMOSAT_PROCESSES_PER_GPU matcher processes: pair work is mostly CPU-side tile sampling and
 # field fitting, so one process keeps an H200 only ~15 % busy. Olivia GPUs are in Exclusive_Process mode, so the
@@ -96,6 +97,13 @@ echo "job_started_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ) stage=$LIMOSAT_STAGE"
 echo "method_revision=$LIMOSAT_EXPECTED_REVISION official_revision=$LIMOSAT_OFFICIAL_REVISION"
 
 case "$LIMOSAT_STAGE" in
+  stitch)
+    # Join each acquisition pass's frames into one image under the run (work/passes) and write the
+    # pass catalogue the configuration names (control/catalogue.json).
+    run_json "$control/stitch-stage.json" limosat stitch-passes "$LIMOSAT_CONFIG" "$LIMOSAT_CATALOGUE" \
+      "$LIMOSAT_RUN_ROOT/work/passes" "$control/catalogue.json" --workers "${SLURM_CPUS_PER_TASK:-1}"
+    submit prepare ""
+    ;;
   prepare)
     run_in_container python - "$LIMOSAT_CONFIG" <<'PY'
 import sys

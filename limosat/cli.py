@@ -39,6 +39,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     compose.add_argument("config", type=Path)
     compose.add_argument("output_directory", type=Path)
+    stitch = commands.add_parser(
+        "stitch-passes",
+        help="join the frames of each acquisition pass into one image and write a pass catalogue",
+    )
+    stitch.add_argument("config", type=Path, help="run configuration (matcher sampling settings)")
+    stitch.add_argument("frame_catalogue", type=Path)
+    stitch.add_argument("output_directory", type=Path, help="directory for the pass images")
+    stitch.add_argument("pass_catalogue", type=Path, help="GeoJSON pass catalogue to write")
+    stitch.add_argument("--workers", type=int, default=1)
     status = commands.add_parser("status", help="show durable local run state")
     status.add_argument("config", type=Path)
     plan = commands.add_parser(
@@ -69,6 +78,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     elif arguments.command == "compose":
         result = compose_primary(config, arguments.output_directory)
+    elif arguments.command == "stitch-passes":
+        from .passes import stitch_catalogue
+
+        result = stitch_catalogue(config, arguments.frame_catalogue, arguments.output_directory,
+                                  arguments.pass_catalogue, arguments.workers)
     elif arguments.command == "status":
         result = RunStore(config, read_only=True).status()
         result["pair_products"] = PairProductStore(config).count()
