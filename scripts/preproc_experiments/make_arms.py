@@ -282,7 +282,15 @@ def process(task):
         t_step = time.time()
         for arm, image in images.items():
             outputs[arm].parent.mkdir(parents=True, exist_ok=True)
-            pp.export_scene_uint8(n=n, fused_uint8=image, wm=runtime_wm, ofile=str(outputs[arm]), export_mask_band=True)
+            arm_wm = runtime_wm
+            if arm == "fixmix_pf":
+                # The frame's no-data border (HH sigma0 = 0) is band-2 'valid' in the production mask, so the matcher
+                # matched the zero strips of two passes edge-to-edge (seen in Barents, 9 Dec). Mark it invalid.
+                bad = ~np.isfinite(hh_db)
+                arm_wm = np.array(runtime_wm, copy=True)
+                r, c = min(bad.shape[0], arm_wm.shape[0]), min(bad.shape[1], arm_wm.shape[1])
+                arm_wm[:r, :c][bad[:r, :c]] = 255
+            pp.export_scene_uint8(n=n, fused_uint8=image, wm=arm_wm, ofile=str(outputs[arm]), export_mask_band=True)
         steps["export_all_s"] = time.time() - t_step
         stats = {"scene": scene, "frame": frame, "seconds": time.time() - start, "steps": steps, "ia_slopes_db_per_deg": slopes, **extra,
                  "db_percentiles": {"p": [0.5, 1, 5, 50, 95, 99, 99.5], "hh": _percentiles(hh, valid),
