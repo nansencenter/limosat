@@ -44,7 +44,11 @@ FIXMIX_DEFAULTS = {
     # v2 products store HV without noise removal; the recipe chooses it (v1 products are already denoised).
     # hv_denoise_by_group: {physical.ipf_group(...): method} overrides; a NERSC method falls back to
     # hv_denoise_fallback when the frame has no NERSC coefficients.
-    "hv_denoise": "nersc_texture", "hv_denoise_fallback": "esa_texture", "hv_denoise_by_group": {},
+    # Policy from the IPF-group audit (notes raw-to-drift/ipf_audit): flattened HV banding medians 0.4-0.8 dB with
+    # the chosen NESZ in every group, against 1.7 (ESA, 2.50-2.90) and 4.4 dB (ESA/NERSC, < 2.50) otherwise.
+    "hv_denoise": "nersc_texture", "hv_denoise_fallback": "esa_texture",
+    "hv_denoise_by_group": {"ipf<2.50": "nersc_tg_texture", "ipf>=3.40": "esa_texture", "S1C": "esa_texture",
+                            "S1D": "esa_texture"},
 }
 
 

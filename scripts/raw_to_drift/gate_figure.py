@@ -16,9 +16,14 @@ from pair_diff import EXP, compare, load  # noqa: E402
 
 WEEKS = [(w, a) for w in ("jul", "oct") for a in ("R2-north-greenland-pack", "P1-fram", "P4-nansen-barents")]
 COMBOS = [("fixmix_rt", "fixmix_rt8", "16-bit vs 8-bit codes (same products)", "#9a9a9a"),
-          ("fixmix_pf", "fixmix_rt", "stored per-frame vs read time (the gate)", "#2a6fb0"),
+          ("fixmix_pf", "fixmix_rt", "stored per-frame vs read time, v1 products", "#2a6fb0"),
+          ("fixmix_rt", "fixmix_rt2", "v1 vs v2 products (HV denoised at read time, 80 m)", "#6a51a3"),
+          ("fixmix_pf", "fixmix_rt2", "stored per-frame vs read time, v2 products (the gate)", "#41ab5d"),
           ("fixmix_pf", "adp_v1", "fixmix vs trained adapter adp_v1", "#e08a2c"),
           ("fixmix_pf", "vae", "fixmix vs production vae", "#c23b3b")]
+if len(sys.argv) > 3:                       # optional: only the named combos, e.g. "rt-rt8,pf-rt2"
+    keep = sys.argv[3].split(",")
+    COMBOS = [c for c in COMBOS if f"{c[0].removeprefix('fixmix_')}-{c[1].removeprefix('fixmix_')}" in keep]
 
 
 def done(run):
@@ -43,13 +48,13 @@ def main():
     fig, axes = plt.subplots(1, 4, figsize=(22, 5.2))
     labels = [f"{w} {a.split('-')[0]}" for w, a in WEEKS]
     x = np.arange(len(WEEKS))
-    width = 0.2
+    width = 0.8 / len(COMBOS)
     for k, (ref, test, label, colour) in enumerate(COMBOS):
         get = lambda key: [next((r[key] for r in rows if (r["window"], r["aoi"], r["ref"], r["test"]) == (w, a, ref, test)), np.nan)
                            for w, a in WEEKS]
         cov, ci = np.array(get("cov_diff_pp"), float), get("cov_diff_ci")
         lo = np.array([c[0] if isinstance(c, list) else np.nan for c in ci]); hi = np.array([c[1] if isinstance(c, list) else np.nan for c in ci])
-        off = x + (k - 1.5) * width
+        off = x + (k - (len(COMBOS) - 1) / 2) * width
         axes[0].bar(off, cov, width, color=colour, label=label)
         axes[0].errorbar(off, cov, yerr=[cov - lo, hi - cov], fmt="none", ecolor="k", lw=0.8, capsize=2)
         axes[1].bar(off, get("diff_median_m"), width, color=colour)
