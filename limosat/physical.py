@@ -8,8 +8,10 @@ v2 (current):
   band 3  incidence angle, code (uint16, 0.01 deg)
   band 4  mask (uint16): 0 sea, 1 border noise (IPF < 2.90 edge artefact), 2 land (MOD44W, undilated), 255 no data
   band 5  HV noise-equivalent sigma0 from the ESA annotation (range vectors, scalloping), dB code
-  band 6  HV noise-equivalent sigma0 with the NERSC corrections (s1denoise coefficients), dB code; all 0 when no
-          coefficients exist for the frame's platform / IPF (metadata hv_nesz.nersc_available = false)
+  band 6  HV noise-equivalent sigma0 with the NERSC corrections (s1denoise NS/PB coefficients, Park et al. 2018),
+          dB code; all 0 when no coefficients exist for the frame's platform / IPF
+  band 7  HV noise-equivalent sigma0, NERSC total-gain / APG noise (s1denoise NERSC_TG, Korosov et al. 2022), dB
+          code; all 0 when no APG coefficients exist (metadata hv_nesz.available says which bands hold data)
   Thermal and texture-noise removal happen at read time (``hv_denoised``), so the per-IPF denoising policy belongs to
   the versioned recipe, not to the stored product.
 v1 (M1/M2 gate products): bands 1-4, HV already NERSC texture-denoised at 40 m, mask without the border class.
@@ -33,14 +35,26 @@ SCHEMAS = ("limosat-s1-physical-v1", SCHEMA)
 TAG = "LIMOSAT_PHYSICAL"
 DB_OFFSET, DB_STEP = -80.0, 0.01
 IA_STEP = 0.01
-BANDS = {"hh": 1, "hv": 2, "ia": 3, "mask": 4, "nesz_hv_esa": 5, "nesz_hv_nersc": 6}
+BANDS = {"hh": 1, "hv": 2, "ia": 3, "mask": 4, "nesz_hv_esa": 5, "nesz_hv_nersc": 6, "nesz_hv_nersc_tg": 7}
+NESZ_SOURCES = ("esa", "nersc", "nersc_tg")
 MASK_SEA, MASK_BORDER, MASK_LAND, MASK_NODATA = 0, 1, 2, 255
 
 # Read-time HV denoising. "thermal": sigma0 - NESZ. "texture": s1denoise remove_texture_noise (Park et al. 2019,
 # Method 2: SNR-weighted mean of the thermal-corrected sigma0 and its Gaussian-smoothed version, plus the mean NESZ
 # so the total power is kept), on the 80 m grid: the 40 m Gaussian (sigma 3 px = 120 m) becomes 1.5 px.
 TEXTURE_SIGMA_PX, TEXTURE_WEIGHT = 1.5, 0.1
-HV_METHODS = ("none", "esa_thermal", "esa_texture", "nersc_thermal", "nersc_texture")
+HV_METHODS = ("none",) + tuple(f"{s}_{m}" for s in NESZ_SOURCES for m in ("thermal", "texture"))
+
+
+def nesz_source(method: str) -> str:
+    """"nersc_tg_texture" -> "nersc_tg"."""
+    return method.rsplit("_", 1)[0]
+
+
+def nesz_available(metadata: dict) -> dict:
+    """Which NESZ bands a v2 product holds (early v2 products only recorded nersc_available)."""
+    hv_nesz = metadata.get("hv_nesz", {})
+    return hv_nesz.get("available", {"esa": True, "nersc": bool(hv_nesz.get("nersc_available")), "nersc_tg": False})
 
 
 def encode_db(linear: np.ndarray) -> np.ndarray:
@@ -136,7 +150,7 @@ class PhysicalFrame:
     ia_deg: np.ndarray      # float32
     mask: np.ndarray        # uint8: 0 sea, 1 border noise, 2 land, 255 no data
     metadata: dict
-    nesz_db: dict | None = None   # v2: {"esa": float32 dB, "nersc": float32 dB or None}
+    nesz_db: dict | None = None   # v2: {"esa" | "nersc" | "nersc_tg": float32 dB or None when not available}
 
     @property
     def data(self) -> np.ndarray:
@@ -170,9 +184,12 @@ def read_frame(path: str, quantisation: str = "u16") -> PhysicalFrame:
         hh, hv, ia, mask = dataset.read((1, 2, 3, 4))
         nesz = None
         if dataset.count >= 6:
-            esa, nersc = dataset.read((5, 6))
-            nesz = {"esa": decode_db(esa),
-                    "nersc": decode_db(nersc) if metadata.get("hv_nesz", {}).get("nersc_available") else None}
+            available = nesz_available(metadata)
+            nesz = {}
+            for source in NESZ_SOURCES:
+                band = BANDS[f"nesz_hv_{source}"]
+                nesz[source] = decode_db(dataset.read(band)) if available.get(source) and band <= dataset.count \
+                    else None
     hh_db, hv_db = decode_db(hh), decode_db(hv)
     if quantisation == "u8":
         hh_db, hv_db = requantise_u8(hh_db, "hh"), requantise_u8(hv_db, "hv")

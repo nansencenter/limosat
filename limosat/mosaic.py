@@ -52,7 +52,7 @@ def hv_method(recipe: dict, metadata: dict) -> str:
     """The HV denoising a recipe applies to a v2 frame with this metadata."""
     group = physical.ipf_group(float(metadata.get("ipf_version", 0)), metadata.get("platform", ""))
     method = recipe.get("hv_denoise_by_group", {}).get(group, recipe["hv_denoise"])
-    if method.startswith("nersc") and not metadata.get("hv_nesz", {}).get("nersc_available"):
+    if method != "none" and not physical.nesz_available(metadata).get(physical.nesz_source(method)):
         method = recipe["hv_denoise_fallback"]
     if method not in physical.HV_METHODS:
         raise ValueError(f"unknown HV denoising {method!r}")
@@ -66,7 +66,7 @@ def frame_inputs(frame: physical.PhysicalFrame, recipe: dict) -> tuple[np.ndarra
     method = hv_method(recipe, frame.metadata)
     if method == "none":
         return frame.hh_db, frame.hv_db, method
-    nesz = frame.nesz_db["nersc" if method.startswith("nersc") else "esa"]
+    nesz = frame.nesz_db[physical.nesz_source(method)]
     linear = physical.hv_denoised(physical.db_to_linear(frame.hv_db), physical.db_to_linear(nesz), method,
                                   valid=frame.data)
     with np.errstate(divide="ignore", invalid="ignore"):

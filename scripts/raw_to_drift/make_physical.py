@@ -452,12 +452,16 @@ def process(task):
 
         t = time.time()
         keys = nersc_keys(image, scene)
+        tg_key = f"{scene[:16]}_APG_{float(image.IPFversion):04.2f}"       # s1denoise get_tg_scales_offsets
+        tg_available = tg_key in image.load_denoising_parameters_json()
         nesz = {"esa": downsample_mean_2x2(image.get_nesz_full_size("HV", "ESA"), shape)}
         if keys["available"]:
             saved = image.IPFversion
             image.IPFversion = keys["ipf_used"] if saved == 3.2 else saved    # as remove_texture_noise
             nesz["nersc"] = downsample_mean_2x2(image.get_nesz_full_size("HV", "NERSC"), shape)
             image.IPFversion = saved
+        if tg_available:
+            nesz["nersc_tg"] = downsample_mean_2x2(image.get_nesz_full_size("HV", "NERSC_TG"), shape)
         steps["nesz_s"] = time.time() - t
 
         t = time.time()
@@ -486,12 +490,18 @@ def process(task):
         bounds = subswath_boundaries(swath)
         hv_variants = {"none": hv_raw_db}
         for method in phys.HV_METHODS[1:]:
-            source = "nersc" if method.startswith("nersc") else "esa"
+            source = phys.nesz_source(method)
             if source in nesz:
                 hv_variants[method] = _db(phys.hv_denoised(hv, nesz[source], method, valid=data))
         slopes = {"hh": fit_ia_slope(hh_db, ia, fit_valid),
                   "hv": {m: fit_ia_slope(v, ia, fit_valid) for m, v in hv_variants.items()}}
         band = {m: banding(v, bounds, BANDING_LOW_DB) for m, v in hv_variants.items()}
+        # NESZ-shape check without the texture step's smoothing: raw - NESZ + mean(NESZ) keeps the total power and
+        # stays positive, so the step across a sub-swath boundary measures the NESZ error itself.
+        for source, n in nesz.items():
+            ok = data & np.isfinite(n)
+            flat = np.where(ok, hv - n + np.float32(np.nanmean(n[ok])), np.nan)
+            band[f"{source}_flattened"] = banding(_db(flat), bounds, BANDING_LOW_DB)
         band_hh = banding(hh_db, bounds, None)
         sea = data & (wm < 2)
         below = {m: float(np.mean(np.isnan(v[sea]))) if sea.any() else None for m, v in hv_variants.items()}
@@ -521,7 +531,11 @@ def process(task):
             "hv_nesz": {"esa": "s1denoise get_nesz_full_size('HV', 'ESA'), 2x2 mean",
                         "nersc": "s1denoise get_nesz_full_size('HV', 'NERSC'), 2x2 mean" if keys["available"]
                         else None,
-                        "nersc_available": keys["available"], "nersc_keys": keys},
+                        "nersc_tg": "s1denoise get_nesz_full_size('HV', 'NERSC_TG'), 2x2 mean" if tg_available
+                        else None,
+                        "available": {s: s in nesz for s in phys.NESZ_SOURCES},
+                        "nersc_available": keys["available"], "nersc_keys": keys,
+                        "nersc_tg_key": tg_key},
             "border_noise": {**border_info, "pixels_80m": int(border.sum()) if border is not None else 0},
             "ia_slope_db_per_deg": slopes,
             "ia_slope_fit": "median dB per 1-deg bin, sqrt(count)-weighted line, MOD44W land dilated 100 px excluded",
@@ -536,11 +550,11 @@ def process(task):
             "processing": {"code": "limosat scripts/raw_to_drift/make_physical.py", **code_version(),
                            "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
             "band_names": ["sigma0_HH_dB_code", "sigma0_HV_dB_code", "incidence_angle_code", "mask",
-                           "nesz_HV_ESA_dB_code", "nesz_HV_NERSC_dB_code"],
+                           "nesz_HV_ESA_dB_code", "nesz_HV_NERSC_dB_code", "nesz_HV_NERSC_TG_dB_code"],
         }
-        nersc_band = phys.encode_db(nesz["nersc"]) if "nersc" in nesz else np.zeros(shape, np.uint16)
-        write_geotiff(out, [phys.encode_db(hh), phys.encode_db(hv), phys.encode_ia(ia), mask,
-                            phys.encode_db(nesz["esa"]), nersc_band], gcps, wkt, metadata)
+        nesz_bands = [phys.encode_db(nesz[s]) if s in nesz else np.zeros(shape, np.uint16) for s in phys.NESZ_SOURCES]
+        write_geotiff(out, [phys.encode_db(hh), phys.encode_db(hv), phys.encode_ia(ia), mask, *nesz_bands],
+                      gcps, wkt, metadata)
         metadata["annotations_zip_bytes"] = write_annotations(frame, Path(out_dir) / f"{scene}.annotations.zip")
         steps["write_s"] = time.time() - t
         metadata["steps"] = steps
