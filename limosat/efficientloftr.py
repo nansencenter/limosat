@@ -30,6 +30,9 @@ class EfficientLoFTR:
             self.device,
             graph_mode=config.prefix_cuda_graph and self.device.type == "cuda",
         )
+        if config.coarse_threshold is not None:
+            # Raw coarse similarity threshold of the optimized model (default 25); set before graph capture.
+            self.model.coarse_matching.thr = float(config.coarse_threshold)
         if self.device.type == "cuda":
             torch.backends.cuda.matmul.allow_tf32 = False
             torch.backends.cudnn.allow_tf32 = True

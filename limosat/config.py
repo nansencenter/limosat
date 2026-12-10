@@ -27,6 +27,8 @@ class MatcherConfig:
     tile_batch_size: int = 4
     prefix_cuda_graph: bool = True
     cuda_graph_warmup_batches: int = 3
+    # Coarse-match similarity threshold; None keeps the model default (25 for the optimized model).
+    coarse_threshold: float | None = None
     # Scene band 2 values at or above this are invalid pixels. The preprocessed
     # scenes mark land and everything within ~5 km of it as 2 (and, near the date
     # line, long strips of sea ice); 3 ignores that land mask, leaving land to
