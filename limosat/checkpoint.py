@@ -91,11 +91,6 @@ def write_checkpoint(state: CarriedState, directory: Path) -> dict:
             "latest_source_image_id": [value[1] for value in state.trajectories.values()],
             "observed_image_ids": [list(value[2]) for value in state.trajectories.values()],
         },
-        "held-points": _rows(
-            [(image_id, point) for image_id, points, _extensions in state.held for point in points], _POINT_FIELDS),
-        "held-extensions": _rows(
-            [(image_id, extension) for image_id, _points, extensions in state.held for extension in extensions],
-            _EXTENSION_FIELDS),
         "dropped": {
             "image_id": [image_id for image_id in sorted(state.dropped) for _ in state.dropped[image_id]],
             "trajectory_id": [identity for image_id in sorted(state.dropped) for identity in sorted(state.dropped[image_id])],
@@ -105,6 +100,15 @@ def write_checkpoint(state: CarriedState, directory: Path) -> dict:
     for name, columns in tables.items():
         path = directory / f"{name}.parquet"
         pq.write_table(pa.Table.from_pydict(columns, schema=SCHEMAS[name]), path, compression="zstd")
+        files[path.name] = file_sha256(path)
+    # The held rows (about a million) are written image by image, so they are never all copied at once.
+    for name, index, fields in (("held-points", 1, _POINT_FIELDS), ("held-extensions", 2, _EXTENSION_FIELDS)):
+        path = directory / f"{name}.parquet"
+        with pq.ParquetWriter(path, SCHEMAS[name], compression="zstd") as writer:
+            for held in state.held:
+                if held[index]:
+                    writer.write_table(pa.Table.from_pydict(
+                        _rows([(held[0], row) for row in held[index]], fields), schema=SCHEMAS[name]))
         files[path.name] = file_sha256(path)
     return {
         "checkpoint_schema_version": CHECKPOINT_SCHEMA_VERSION,
@@ -127,8 +131,10 @@ def read_checkpoint(directory: Path, record: dict) -> CarriedState:
         path = directory / f"{name}.parquet"
         if file_sha256(path) != record["files"].get(path.name):
             raise ValueError(f"checkpoint table {path} differs from its manifest")
-        tables[name] = pq.read_table(path)
-        if not tables[name].schema.equals(schema):
+        # The held rows (about a million per chunk) are read batch by batch below.
+        tables[name] = pq.ParquetFile(path) if name.startswith("held-") else pq.read_table(path)
+        if not tables[name].schema_arrow.equals(schema) if name.startswith("held-") else \
+                not tables[name].schema.equals(schema):
             raise ValueError(f"checkpoint table {path} has an unexpected schema")
 
     def groups(table):
@@ -170,11 +176,11 @@ def read_checkpoint(directory: Path, record: dict) -> CarriedState:
     }
     held_points: dict[str, list] = {image_id: [] for image_id in record["held_images"]}
     held_extensions: dict[str, list] = {image_id: [] for image_id in record["held_images"]}
-    for row in tables["held-points"].to_pylist():
+    for row in _rows_of(tables["held-points"]):
         image_id = row.pop("held_image_id")
         row["time_utc"] = _utc(row["time_utc"])
         held_points[image_id].append(TrajectoryPoint(**row))
-    for row in tables["held-extensions"].to_pylist():
+    for row in _rows_of(tables["held-extensions"]):
         image_id = row.pop("held_image_id")
         row["start_time_utc"], row["end_time_utc"] = _utc(row["start_time_utc"]), _utc(row["end_time_utc"])
         held_extensions[image_id].append(TrajectoryExtension(**row))
@@ -198,6 +204,11 @@ def state_sha256(record: dict) -> str:
     for name in sorted(record["files"]):
         digest.update(f"{name}:{record['files'][name]}".encode("utf-8"))
     return digest.hexdigest()
+
+
+def _rows_of(parquet: pq.ParquetFile, batch_rows: int = 65_536):
+    for batch in parquet.iter_batches(batch_size=batch_rows):
+        yield from batch.to_pylist()
 
 
 def _column(parts) -> np.ndarray:
