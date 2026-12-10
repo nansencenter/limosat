@@ -480,13 +480,19 @@ def process(task):
 
         t = time.time()
         nodata = ~(hh > 0)
-        # A NESZ is offered only if it is physically plausible (> -50 dB; EW HV NESZ is -35..-20 dB) over 95 % of the
-        # data. Seen in the July 2020 gate: 8 slices (6 S1B, 2 S1A) labelled IPF 2.82 inside IPF 3.31 datatakes carry noise LUTs in
-        # sigma0 units; s1denoise applies the pre-2.90 DN scaling and returns ~-91 dB (ESA) / negative (NERSC), i.e.
-        # no denoising. Without this check the stored band was code 0, HV became the floor and jul P4 lost 1.5 pp.
-        nesz_ok = {s: float(np.mean(np.isfinite(n[~nodata]) & (n[~nodata] > 1e-5))) if (~nodata).any() else 0.0
-                   for s, n in nesz.items()}
-        nesz = {s: n for s, n in nesz.items() if nesz_ok[s] >= 0.95}
+        # A NESZ is offered only if it is physically plausible: > -50 dB over 95 % of the data and >= -10 dB on at most
+        # 0.1 % (EW HV NESZ is -35..-20 dB). Two failures seen, both silent in s1denoise:
+        # - 8 July 2020 slices labelled IPF 2.82 inside IPF 3.31 datatakes: ~-91 dB (ESA) / negative (NERSC);
+        # - 55 early-IPF-2.90 S1A frames of 13-15 Mar 2018: ESA/NERSC at -10..+12 dB over 1.3-12.6 % of the data.
+        # Every other frame of winter 2017-18 (14,667) has no NESZ pixel >= -10 dB, so the split is clean.
+        def plausible(n, d):
+            v = n[d]
+            ok = np.isfinite(v)
+            return float(np.mean(ok & (v > 1e-5))), float(np.mean(ok & (v >= 0.1)))
+        nesz_ok, nesz_high = {}, {}
+        for s, n in nesz.items():
+            nesz_ok[s], nesz_high[s] = plausible(n, ~nodata) if (~nodata).any() else (0.0, 0.0)
+        nesz = {s: n for s, n in nesz.items() if nesz_ok[s] >= 0.95 and nesz_high[s] <= 0.001}
         mask = np.where(wm >= 2, phys.MASK_LAND, phys.MASK_SEA).astype(np.uint16)
         if border is not None:
             mask[border] = phys.MASK_BORDER
@@ -541,7 +547,7 @@ def process(task):
                         "nersc_tg": "s1denoise get_nesz_full_size('HV', 'NERSC_TG'), 2x2 mean" if tg_available
                         else None,
                         "available": {s: s in nesz for s in phys.NESZ_SOURCES},
-                        "plausible_share": nesz_ok,
+                        "plausible_share": nesz_ok, "above_minus10db_share": nesz_high,
                         "nersc_available": keys["available"], "nersc_keys": keys,
                         "nersc_tg_key": tg_key},
             "border_noise": {**border_info, "pixels_80m": int(border.sum()) if border is not None else 0},

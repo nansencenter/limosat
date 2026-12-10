@@ -14,7 +14,7 @@
 #   PRESTAGE=1: download the AUX_CAL files for every frame of every chunk and exit (run once, alone, before the array).
 set -euo pipefail
 P=/cluster/projects/nn9878k/seachu
-CODE=$P/limosat-raw-to-drift-0d714ee
+CODE=${CODE:-$P/limosat-raw-to-drift-0d714ee}
 PY=$P/envs/arktalas_vae_s1denoise_v3/bin/python
 export PYTHONPATH=$P/src/sentinel1denoised-ff0989a
 export XDG_DATA_HOME=$P/s1denoise-aux
