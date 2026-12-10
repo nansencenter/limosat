@@ -43,6 +43,7 @@ LAND_DILATION_PX = 100     # production runtime mask (preprocess.load_scene_inpu
 BANDING_STRIP_PX = 12      # ~1 km strips on either side of a sub-swath boundary
 BANDING_BLOCK_ROWS = 128   # ~10 km azimuth blocks
 BANDING_LOW_DB = -22.0     # HV block median below this = low backscatter (noise floor matters there)
+BANDING_MIN_BLOCKS = 8       # boundaries with fewer qualifying blocks are not scored
 CREATION = ["TILED=YES", "BLOCKXSIZE=512", "BLOCKYSIZE=512", "COMPRESS=ZSTD", "ZSTD_LEVEL=9", "PREDICTOR=2",
             "NUM_THREADS=2", "BIGTIFF=IF_SAFER", "INTERLEAVE=BAND"]
 
@@ -161,7 +162,7 @@ def banding(db: np.ndarray, boundaries: list[np.ndarray], low_db: float | None) 
 
 
 def banding_summary(items: list[dict]) -> float | None:
-    values = [abs(i["step_db"]) for i in items if i["step_db"] is not None and i["blocks"] >= 3]
+    values = [abs(i["step_db"]) for i in items if i["step_db"] is not None and i["blocks"] >= BANDING_MIN_BLOCKS]
     return float(max(values)) if values else None
 
 
