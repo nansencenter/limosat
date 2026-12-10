@@ -195,11 +195,15 @@ def _compose_chunk(config, output, images, products, qc, fingerprint, carried, u
     if executor is None:
         _start_worker(config, products)
 
+    # A pair's re-estimated field (with its product's checksums), from finding its seed nodes until
+    # it is sampled, which happens on the same image: sampling then only samples.
+    edges: dict[str, tuple] = {}
+
     def submit(pair_id, identities, queries, target_step):
-        pair = by_pair_id[pair_id].pair
+        pair, edge = by_pair_id[pair_id].pair, edges.pop(pair_id, None)
         if executor is None:
-            return _Done(_sample_pair(pair, identities, queries))
-        return executor.submit(_sample_pair, pair, identities, queries)
+            return _Done(_sample_pair(pair, identities, queries, edge))
+        return executor.submit(_sample_pair, pair, identities, queries, edge)
 
     # Seed candidates are the nodes of each pair's re-estimated field, needed when its source image
     # is composed. Re-estimating reads and checks the product, so the workers do it ahead, in the
@@ -212,12 +216,14 @@ def _compose_chunk(config, output, images, products, qc, fingerprint, carried, u
 
     def nodes(pair_id):
         if executor is None:
-            return _pair_nodes(by_pair_id[pair_id].pair)
+            found, edges[pair_id] = _pair_nodes(by_pair_id[pair_id].pair)
+            return found
         until_rank = min(len(node_order), node_rank[pair_id] + 1 + _NODES_AHEAD_PER_WORKER * workers)
         for ahead in node_order[node_ahead[0]:until_rank]:
             node_futures[ahead] = executor.submit(_pair_nodes, by_pair_id[ahead].pair)
         node_ahead[0] = max(node_ahead[0], until_rank)
-        return node_futures.pop(pair_id).result()
+        found, edges[pair_id] = node_futures.pop(pair_id).result()
+        return found
 
     label = FINAL_LABEL if until is None else until.strftime("%Y%m%dT%H%M%SZ")
     partial = output / CHUNKS / f".{label}.partial"
@@ -493,19 +499,13 @@ def _start_worker(config: RunConfig, products: PairProductStore | None = None) -
     _COMPOSE = {"config": config, "products": products or PairProductStore(config)}
 
 
-def _sample_pair(pair, identities, queries):
-    """Load and verify one pair product, sample it at its source positions and return
-    the samples with the product's checksums (target validity is applied by the caller)."""
-    state = _COMPOSE
-    config = state["config"]
-    product = state["products"].load(pair)
-    if product is None:
-        raise RuntimeError(f"primary pair product is missing: {pair.pair_id}")
-    field = refield(product.result.field, product.result.matches, config.field)
-    edge = field_edge(field, product.result.matches)
-    samples = sample_edge(edge, identities, queries, config.field)
-    return replace(samples, product=(product.sha256, product.content_sha256,
-                                     product.producer_implementation_sha256))
+def _sample_pair(pair, identities, queries, edge=None):
+    """Sample a pair's re-estimated field at its source positions and return the samples with the
+    product's checksums (target validity is applied by the caller). ``edge`` is that field and
+    those checksums from ``_pair_nodes``; without it the product is loaded and re-estimated here."""
+    edge, product = edge if edge is not None else _edge(pair)
+    samples = sample_edge(edge, identities, queries, _COMPOSE["config"].field)
+    return replace(samples, product=product)
 
 
 # How many pairs per worker to re-estimate ahead for seed candidates.
@@ -513,13 +513,20 @@ _NODES_AHEAD_PER_WORKER = 2
 
 
 def _pair_nodes(pair):
-    """The available nodes of a pair's re-estimated field (seed candidates)."""
-    config = _COMPOSE["config"]
+    """The available nodes of a pair's re-estimated field (seed candidates), and that field with
+    the product's checksums, for sampling the pair."""
+    edge, product = _edge(pair)
+    return edge.field.source_xy_m[edge.field.available], (edge, product)
+
+
+def _edge(pair):
+    """Load and verify a pair product and re-estimate its field: (field with raw matches, checksums)."""
     product = _COMPOSE["products"].load(pair)
     if product is None:
         raise RuntimeError(f"primary pair product is missing: {pair.pair_id}")
-    field = refield(product.result.field, product.result.matches, config.field)
-    return field.source_xy_m[field.available]
+    field = refield(product.result.field, product.result.matches, _COMPOSE["config"].field)
+    return field_edge(field, product.result.matches), (
+        product.sha256, product.content_sha256, product.producer_implementation_sha256)
 
 
 def _recording(submit, digests):
