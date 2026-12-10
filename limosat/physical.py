@@ -1,14 +1,21 @@
 """Physical Sentinel-1 frame product: encoding spec shared by the writer and the read-time recipes.
 
-One GeoTIFF per frame (stage 2 of the raw-to-drift chain), physics only, no matcher recipe:
+One GeoTIFF per frame (stage 2 of the raw-to-drift chain), physics only: no matcher recipe and no denoising choice.
 
-  band 1  HH sigma0, dB code (uint16)
-  band 2  HV sigma0 after s1denoise thermal + texture-noise removal, dB code (uint16)
+v2 (current):
+  band 1  HH sigma0, calibrated, no noise removal, dB code (uint16)
+  band 2  HV sigma0, calibrated, no noise removal, dB code (uint16)
   band 3  incidence angle, code (uint16, 0.01 deg)
-  band 4  mask (uint16): 0 sea, 2 land (MOD44W, undilated), 255 no data (HH sigma0 = 0: frame border)
+  band 4  mask (uint16): 0 sea, 1 border noise (IPF < 2.90 edge artefact), 2 land (MOD44W, undilated), 255 no data
+  band 5  HV noise-equivalent sigma0 from the ESA annotation (range vectors, scalloping), dB code
+  band 6  HV noise-equivalent sigma0 with the NERSC corrections (s1denoise coefficients), dB code; all 0 when no
+          coefficients exist for the frame's platform / IPF (metadata hv_nesz.nersc_available = false)
+  Thermal and texture-noise removal happen at read time (``hv_denoised``), so the per-IPF denoising policy belongs to
+  the versioned recipe, not to the stored product.
+v1 (M1/M2 gate products): bands 1-4, HV already NERSC texture-denoised at 40 m, mask without the border class.
 
-Geometry: the 80 m GCP grid of the production preprocessing (Nansat 2x2 mean, resize(0.5), reprojected GCPs,
-thin-plate spline), so a physical frame samples exactly like a production uint8 frame.
+Geometry: an 80 m GCP grid (2x2 mean of the 40 m GRDM raster; annotation geolocation grid with GCP pixel/line halved,
+reprojected to a local stereographic projection; read with a thin-plate spline).
 dB code: 0 = no value (sigma0 <= 0 or no data), else dB = code * DB_STEP + DB_OFFSET (0.01 dB steps from -80 dB).
 Metadata: one JSON document in the GeoTIFF tag LIMOSAT_PHYSICAL (see ``SCHEMA``)."""
 
@@ -21,12 +28,19 @@ from pathlib import Path
 
 import numpy as np
 
-SCHEMA = "limosat-s1-physical-v1"
+SCHEMA = "limosat-s1-physical-v2"
+SCHEMAS = ("limosat-s1-physical-v1", SCHEMA)
 TAG = "LIMOSAT_PHYSICAL"
 DB_OFFSET, DB_STEP = -80.0, 0.01
 IA_STEP = 0.01
-BANDS = {"hh": 1, "hv": 2, "ia": 3, "mask": 4}
-MASK_SEA, MASK_LAND, MASK_NODATA = 0, 2, 255
+BANDS = {"hh": 1, "hv": 2, "ia": 3, "mask": 4, "nesz_hv_esa": 5, "nesz_hv_nersc": 6}
+MASK_SEA, MASK_BORDER, MASK_LAND, MASK_NODATA = 0, 1, 2, 255
+
+# Read-time HV denoising. "thermal": sigma0 - NESZ. "texture": s1denoise remove_texture_noise (Park et al. 2019,
+# Method 2: SNR-weighted mean of the thermal-corrected sigma0 and its Gaussian-smoothed version, plus the mean NESZ
+# so the total power is kept), on the 80 m grid: the 40 m Gaussian (sigma 3 px = 120 m) becomes 1.5 px.
+TEXTURE_SIGMA_PX, TEXTURE_WEIGHT = 1.5, 0.1
+HV_METHODS = ("none", "esa_thermal", "esa_texture", "nersc_thermal", "nersc_texture")
 
 
 def encode_db(linear: np.ndarray) -> np.ndarray:
@@ -42,6 +56,10 @@ def decode_db(code: np.ndarray) -> np.ndarray:
     """uint16 dB code -> float32 dB, NaN for code 0."""
     c = np.asarray(code)
     return np.where(c > 0, c.astype(np.float32) * np.float32(DB_STEP) + np.float32(DB_OFFSET), np.nan).astype(np.float32)
+
+
+def db_to_linear(db: np.ndarray) -> np.ndarray:
+    return np.power(np.float32(10), np.asarray(db, np.float32) / np.float32(10)).astype(np.float32)
 
 
 def encode_ia(degrees: np.ndarray) -> np.ndarray:
@@ -64,20 +82,69 @@ def requantise_u8(db: np.ndarray, band: str) -> np.ndarray:
     return np.where(np.isfinite(db), lo + (code - 1) * step, np.nan).astype(np.float32)
 
 
+def _smooth_valid(x: np.ndarray, valid: np.ndarray, sigma: float) -> np.ndarray:
+    """Gaussian smoothing normalised by the valid pixels, so no-data does not leak into the frame edge."""
+    from scipy import ndimage as ndi
+    w = ndi.gaussian_filter(valid.astype(np.float32), sigma)
+    v = ndi.gaussian_filter(np.where(valid, x, 0).astype(np.float32), sigma)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return np.where(w > 1e-3, v / w, np.nan).astype(np.float32)
+
+
+def hv_denoised(hv_raw: np.ndarray, nesz: np.ndarray, method: str, valid: np.ndarray | None = None) -> np.ndarray:
+    """HV linear sigma0 after read-time noise removal ("*_thermal" or "*_texture"; the prefix only says which NESZ the
+    caller passes). Values <= 0 (below the noise floor) are returned as they are: the recipe decides what they become
+    (fixmix: the HV range floor). NaN where there is no data."""
+    raw = np.asarray(hv_raw, np.float32)
+    n = np.asarray(nesz, np.float32)
+    ok = np.isfinite(raw) & np.isfinite(n)
+    if valid is not None:
+        ok &= valid
+    thermal = np.where(ok, raw - n, np.nan).astype(np.float32)
+    if method.endswith("thermal"):
+        return thermal
+    if not method.endswith("texture"):
+        raise ValueError(f"unknown HV denoising {method!r}")
+    offset = np.float32(np.nanmean(n[ok])) if ok.any() else np.float32(0)
+    g = _smooth_valid(thermal, ok, TEXTURE_SIGMA_PX)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        snr = g / n
+        out = (thermal * snr + np.float32(TEXTURE_WEIGHT) * g) / (snr + np.float32(TEXTURE_WEIGHT)) + offset
+    return np.where(ok, out, np.nan).astype(np.float32)
+
+
+def ipf_group(ipf: float, platform: str = "") -> str:
+    """Processing-baseline groups with different border / noise handling (notes raw-to-drift, pre-conversion audit)."""
+    if platform in ("S1C", "S1D"):
+        return platform
+    if ipf < 2.50:
+        return "ipf<2.50"
+    if ipf < 2.90:
+        return "2.50<=ipf<2.90"
+    if ipf < 3.40:
+        return "2.90<=ipf<3.40"
+    return "ipf>=3.40"
+
+
 @dataclass(frozen=True)
 class PhysicalFrame:
     """Decoded physical product of one frame (80 m GCP grid)."""
 
     path: str
     hh_db: np.ndarray       # float32, NaN = no value
-    hv_db: np.ndarray       # float32, NaN = no value
+    hv_db: np.ndarray       # float32, NaN = no value (v2: no noise removal; v1: NERSC texture-denoised at 40 m)
     ia_deg: np.ndarray      # float32
-    mask: np.ndarray        # uint8: 0 sea, 2 land, 255 no data
+    mask: np.ndarray        # uint8: 0 sea, 1 border noise, 2 land, 255 no data
     metadata: dict
+    nesz_db: dict | None = None   # v2: {"esa": float32 dB, "nersc": float32 dB or None}
 
     @property
     def data(self) -> np.ndarray:
-        return self.mask != MASK_NODATA
+        return (self.mask != MASK_NODATA) & (self.mask != MASK_BORDER)
+
+    @property
+    def schema(self) -> str:
+        return self.metadata.get("schema", "")
 
 
 def read_metadata(path: str | Path) -> dict:
@@ -87,7 +154,7 @@ def read_metadata(path: str | Path) -> dict:
     if not text:
         raise ValueError(f"not a physical product (no {TAG} tag): {path}")
     document = json.loads(text)
-    if document.get("schema") != SCHEMA:
+    if document.get("schema") not in SCHEMAS:
         raise ValueError(f"unsupported physical product schema {document.get('schema')}: {path}")
     return document
 
@@ -97,11 +164,18 @@ def read_frame(path: str, quantisation: str = "u16") -> PhysicalFrame:
     """Read and decode one physical product; ``quantisation='u8'`` simulates the 8-bit encoding."""
     import rasterio
     with rasterio.open(path) as dataset:
-        hh, hv, ia, mask = dataset.read((1, 2, 3, 4))
         metadata = json.loads(dataset.tags()[TAG])
+        if metadata.get("schema") not in SCHEMAS:
+            raise ValueError(f"unsupported physical product schema {metadata.get('schema')}: {path}")
+        hh, hv, ia, mask = dataset.read((1, 2, 3, 4))
+        nesz = None
+        if dataset.count >= 6:
+            esa, nersc = dataset.read((5, 6))
+            nesz = {"esa": decode_db(esa),
+                    "nersc": decode_db(nersc) if metadata.get("hv_nesz", {}).get("nersc_available") else None}
     hh_db, hv_db = decode_db(hh), decode_db(hv)
     if quantisation == "u8":
         hh_db, hv_db = requantise_u8(hh_db, "hh"), requantise_u8(hv_db, "hv")
     elif quantisation != "u16":
         raise ValueError(f"unknown quantisation {quantisation!r}")
-    return PhysicalFrame(path, hh_db, hv_db, decode_ia(ia), mask.astype(np.uint8), metadata)
+    return PhysicalFrame(path, hh_db, hv_db, decode_ia(ia), mask.astype(np.uint8), metadata, nesz)

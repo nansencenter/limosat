@@ -202,15 +202,15 @@ def _cached_target_validity(
 
 
 class PhysicalFrameValidity(TargetPixelValidity):
-    """Endpoint check on a physical frame product (limosat/physical.py): frame data where the mask is not no-data."""
+    """Endpoint check on a physical frame product (limosat/physical.py): frame data where the mask is neither
+    no-data nor border noise."""
 
     def __init__(self, path: str | Path, analysis_epsg: int = 3413) -> None:
         from . import physical
         self.transform = scene_transform(path, analysis_epsg)
         with rasterio.open(path) as dataset:
-            self.mask = np.packbits(
-                dataset.read(physical.BANDS["mask"]) != physical.MASK_NODATA, axis=1
-            )
+            mask = dataset.read(physical.BANDS["mask"])
+            self.mask = np.packbits((mask != physical.MASK_NODATA) & (mask != physical.MASK_BORDER), axis=1)
 
 
 @lru_cache(maxsize=64)

@@ -41,7 +41,37 @@ FIXMIX_DEFAULTS = {
     "sigma_px": 1.0, "clahe_clip": 2.0, "clahe_tile_px": 160, "ia_reference_deg": 35.0,
     "ia_slope": "fitted", "hh_slope_fallback_db_per_deg": -0.22, "hv_slope_fallback_db_per_deg": 0.0,
     "quantisation": "u16",
+    # v2 products store HV without noise removal; the recipe chooses it (v1 products are already denoised).
+    # hv_denoise_by_group: {physical.ipf_group(...): method} overrides; a NERSC method falls back to
+    # hv_denoise_fallback when the frame has no NERSC coefficients.
+    "hv_denoise": "nersc_texture", "hv_denoise_fallback": "esa_texture", "hv_denoise_by_group": {},
 }
+
+
+def hv_method(recipe: dict, metadata: dict) -> str:
+    """The HV denoising a recipe applies to a v2 frame with this metadata."""
+    group = physical.ipf_group(float(metadata.get("ipf_version", 0)), metadata.get("platform", ""))
+    method = recipe.get("hv_denoise_by_group", {}).get(group, recipe["hv_denoise"])
+    if method.startswith("nersc") and not metadata.get("hv_nesz", {}).get("nersc_available"):
+        method = recipe["hv_denoise_fallback"]
+    if method not in physical.HV_METHODS:
+        raise ValueError(f"unknown HV denoising {method!r}")
+    return method
+
+
+def frame_inputs(frame: physical.PhysicalFrame, recipe: dict) -> tuple[np.ndarray, np.ndarray, str]:
+    """(HH dB, HV dB, HV method) before IA correction and clipping; HV <= noise floor becomes NaN (-> range floor)."""
+    if frame.nesz_db is None:                       # v1: HV denoised at stage 2
+        return frame.hh_db, frame.hv_db, "v1_stored"
+    method = hv_method(recipe, frame.metadata)
+    if method == "none":
+        return frame.hh_db, frame.hv_db, method
+    nesz = frame.nesz_db["nersc" if method.startswith("nersc") else "esa"]
+    linear = physical.hv_denoised(physical.db_to_linear(frame.hv_db), physical.db_to_linear(nesz), method,
+                                  valid=frame.data)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        hv_db = np.where(linear > 0, 10 * np.log10(linear), np.nan).astype(np.float32)
+    return frame.hh_db, hv_db, method
 
 
 def is_mosaic(path) -> bool:
@@ -122,7 +152,10 @@ def _frame(path: str, recipe: dict) -> _Frame:
         _FRAMES.move_to_end(key)
         return _FRAMES[key]
     frame = physical.read_frame.__wrapped__(path, recipe["quantisation"])
-    fitted = frame.metadata.get("ia_slope_db_per_deg", {})
+    hh_db, hv_db, method = frame_inputs(frame, recipe)
+    fitted = dict(frame.metadata.get("ia_slope_db_per_deg", {}))
+    if isinstance(fitted.get("hv"), dict):          # v2: one HV slope per denoising method
+        fitted["hv"] = fitted["hv"].get(method)
 
     def slope(name):
         value = fitted.get(name) if recipe["ia_slope"] == "fitted" else recipe["ia_slope"][name]
@@ -133,8 +166,8 @@ def _frame(path: str, recipe: dict) -> _Frame:
     s_hh, s_hv = slope("hh"), slope("hv")
     da = frame.ia_deg - np.float32(recipe["ia_reference_deg"])
     (lo_h, hi_h), (lo_v, hi_v) = recipe["hh_range_db"], recipe["hv_range_db"]
-    hh = np.clip(np.nan_to_num(frame.hh_db - np.float32(s_hh) * da, nan=lo_h), lo_h, hi_h).astype(np.float32)
-    hv = np.clip(np.nan_to_num(frame.hv_db - np.float32(s_hv) * da, nan=lo_v), lo_v, hi_v).astype(np.float32)
+    hh = np.clip(np.nan_to_num(hh_db - np.float32(s_hh) * da, nan=lo_h), lo_h, hi_h).astype(np.float32)
+    hv = np.clip(np.nan_to_num(hv_db - np.float32(s_hv) * da, nan=lo_v), lo_v, hi_v).astype(np.float32)
     result = _Frame(hh, hv, frame.data.astype(np.uint8), (s_hh, s_hv))
     _FRAMES[key] = result
     while len(_FRAMES) > _FRAME_CACHE_SIZE:
