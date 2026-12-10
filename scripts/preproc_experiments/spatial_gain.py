@@ -39,7 +39,16 @@ def example(ax, a, aoi, ref, arm, pid, what, ext):
     path = next((f["properties"]["filepath"] for f in cat["features"] if f["id"] == meta["source_image_id"]), None)
     if not (path and Path(path).exists()):   # rendered test images may be deleted: show the fixmix_pf pass instead
         path = str(EXP / "passes" / a.window / aoi / "fixmix_pf" / f"{meta['source_image_id']}.tiff")
-    if path and Path(path).exists():
+    if path and path.endswith(".mosaic.json") and Path(path).exists():   # read-time image (raw-to-drift M2)
+        from limosat import mosaic
+        m = mosaic.load_manifest(path)
+        full, valid = mosaic.render_window(m, m.col0, m.row0, m.width, m.height)
+        img = np.where(valid, full, 0)[::4, ::4]
+        px = m.pixel_m
+        left, top = m.col0 * px, -m.row0 * px
+        ax.imshow(np.ma.masked_equal(img, 0), cmap="gray",
+                  extent=(left / 1e3, (left + m.width * px) / 1e3, (top - m.height * px) / 1e3, top / 1e3))
+    elif path and Path(path).exists():
         import rasterio
         with rasterio.open(path) as ds:
             img = ds.read(1, out_shape=(ds.height // 4, ds.width // 4))
