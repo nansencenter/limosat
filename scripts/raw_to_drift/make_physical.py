@@ -28,7 +28,6 @@ import subprocess
 import sys
 import time
 import traceback
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -351,8 +350,11 @@ def main():
                          f"pinned {a.s1denoise_commit}")
     Path(a.out_dir).mkdir(parents=True, exist_ok=True)
     tasks = [(f, a.out_dir, a.float32_dir, commit) for f in frames]
-    with ProcessPoolExecutor(a.workers, max_tasks_per_child=10) as pool:
-        for k, (scene, status, seconds) in enumerate(pool.map(process, tasks)):
+    # multiprocessing.Pool recycles workers safely; ProcessPoolExecutor(max_tasks_per_child) deadlocked on Python 3.11
+    # when every worker reached its limit at once (seen at 160/282 = 16 workers x 10 tasks).
+    import multiprocessing
+    with multiprocessing.get_context("spawn").Pool(a.workers, maxtasksperchild=10) as pool:
+        for k, (scene, status, seconds) in enumerate(pool.imap(process, tasks)):
             print(f"{k + 1}/{len(tasks)} {scene} {status} {seconds:.0f} s", flush=True)
 
 
