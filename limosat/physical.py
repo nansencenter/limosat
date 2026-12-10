@@ -53,7 +53,7 @@ def decode_ia(code: np.ndarray) -> np.ndarray:
 
 
 # 8-bit alternative, tested against the 16-bit code (read-time requantisation; see notes M1).
-U8_RANGES = {"hh": (-40.0, 0.0), "hv": (-50.0, -10.0)}
+U8_RANGES = {"hh": (-50.0, 0.0), "hv": (-55.0, -5.0)}
 
 
 def requantise_u8(db: np.ndarray, band: str) -> np.ndarray:
