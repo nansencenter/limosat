@@ -37,6 +37,8 @@ def example(ax, a, aoi, ref, arm, pid, what, ext):
     meta = arm[pid]["meta"]
     cat = json.loads((EXP / "runs" / f"{a.window}-{aoi}-{a.arm}" / "control/catalogue.json").read_text())
     path = next((f["properties"]["filepath"] for f in cat["features"] if f["id"] == meta["source_image_id"]), None)
+    if not (path and Path(path).exists()):   # rendered test images may be deleted: show the fixmix_pf pass instead
+        path = str(EXP / "passes" / a.window / aoi / "fixmix_pf" / f"{meta['source_image_id']}.tiff")
     if path and Path(path).exists():
         import rasterio
         with rasterio.open(path) as ds:
