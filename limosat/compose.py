@@ -7,8 +7,10 @@ import json
 import multiprocessing
 import os
 import resource
+import pickle
 import shutil
 import sys
+import tempfile
 import time
 from bisect import bisect_left, bisect_right
 from collections import Counter
@@ -195,9 +197,11 @@ def _compose_chunk(config, output, images, products, qc, fingerprint, carried, u
     if executor is None:
         _start_worker(config, products)
 
-    # A pair's re-estimated field (with its product's checksums), from finding its seed nodes until
-    # it is sampled, which happens on the same image: sampling then only samples.
-    edges: dict[str, tuple] = {}
+    # A pair's re-estimated field (with its product's checksums) is kept in a scratch file from
+    # finding its seed nodes until it is sampled, on the same image: sampling then only samples, and
+    # the field does not pass through this process.
+    scratch = tempfile.TemporaryDirectory(prefix="limosat-compose-", dir=_scratch_root())
+    edges: dict[str, str] = {}
 
     def submit(pair_id, identities, queries, target_step):
         pair, edge = by_pair_id[pair_id].pair, edges.pop(pair_id, None)
@@ -216,11 +220,11 @@ def _compose_chunk(config, output, images, products, qc, fingerprint, carried, u
 
     def nodes(pair_id):
         if executor is None:
-            found, edges[pair_id] = _pair_nodes(by_pair_id[pair_id].pair)
+            found, edges[pair_id] = _pair_nodes(by_pair_id[pair_id].pair, scratch.name)
             return found
         until_rank = min(len(node_order), node_rank[pair_id] + 1 + _NODES_AHEAD_PER_WORKER * workers)
         for ahead in node_order[node_ahead[0]:until_rank]:
-            node_futures[ahead] = executor.submit(_pair_nodes, by_pair_id[ahead].pair)
+            node_futures[ahead] = executor.submit(_pair_nodes, by_pair_id[ahead].pair, scratch.name)
         node_ahead[0] = max(node_ahead[0], until_rank)
         found, edges[pair_id] = node_futures.pop(pair_id).result()
         return found
@@ -290,6 +294,7 @@ def _compose_chunk(config, output, images, products, qc, fingerprint, carried, u
         if executor is not None:
             executor.shutdown(wait=False, cancel_futures=True)
         _COMPOSE.clear()
+        scratch.cleanup()
         if point_writer is not None:
             point_writer.close()
         if extension_writer is not None:
@@ -499,11 +504,17 @@ def _start_worker(config: RunConfig, products: PairProductStore | None = None) -
     _COMPOSE = {"config": config, "products": products or PairProductStore(config)}
 
 
-def _sample_pair(pair, identities, queries, edge=None):
+def _sample_pair(pair, identities, queries, edge_path=None):
     """Sample a pair's re-estimated field at its source positions and return the samples with the
-    product's checksums (target validity is applied by the caller). ``edge`` is that field and
-    those checksums from ``_pair_nodes``; without it the product is loaded and re-estimated here."""
-    edge, product = edge if edge is not None else _edge(pair)
+    product's checksums (target validity is applied by the caller). ``edge_path`` is the file
+    ``_pair_nodes`` kept that field and those checksums in; without it the product is loaded and
+    re-estimated here."""
+    if edge_path is None:
+        edge, product = _edge(pair)
+    else:
+        with open(edge_path, "rb") as stream:
+            edge, product = pickle.load(stream)
+        os.unlink(edge_path)
     samples = sample_edge(edge, identities, queries, _COMPOSE["config"].field)
     return replace(samples, product=product)
 
@@ -512,11 +523,19 @@ def _sample_pair(pair, identities, queries, edge=None):
 _NODES_AHEAD_PER_WORKER = 2
 
 
-def _pair_nodes(pair):
-    """The available nodes of a pair's re-estimated field (seed candidates), and that field with
-    the product's checksums, for sampling the pair."""
+def _pair_nodes(pair, scratch):
+    """The available nodes of a pair's re-estimated field (seed candidates), and the file in
+    ``scratch`` that keeps that field with the product's checksums, for sampling the pair."""
     edge, product = _edge(pair)
-    return edge.field.source_xy_m[edge.field.available], (edge, product)
+    path = os.path.join(scratch, f"{pair.pair_id}.pickle")
+    with open(path, "wb") as stream:
+        pickle.dump((edge, product), stream, protocol=pickle.HIGHEST_PROTOCOL)
+    return edge.field.source_xy_m[edge.field.available], path
+
+
+def _scratch_root() -> str | None:
+    """Memory-backed /dev/shm where there is one, else the default temporary directory."""
+    return "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK) else None
 
 
 def _edge(pair):
