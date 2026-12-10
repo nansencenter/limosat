@@ -481,7 +481,7 @@ def process(task):
         t = time.time()
         nodata = ~(hh > 0)
         # A NESZ is offered only if it is physically plausible (> -50 dB; EW HV NESZ is -35..-20 dB) over 95 % of the
-        # data. Seen in the July 2020 gate: 10 slices (8 S1B, 2 S1A) labelled IPF 2.82 inside IPF 3.31 datatakes carry noise LUTs in
+        # data. Seen in the July 2020 gate: 8 slices (6 S1B, 2 S1A) labelled IPF 2.82 inside IPF 3.31 datatakes carry noise LUTs in
         # sigma0 units; s1denoise applies the pre-2.90 DN scaling and returns ~-91 dB (ESA) / negative (NERSC), i.e.
         # no denoising. Without this check the stored band was code 0, HV became the floor and jul P4 lost 1.5 pp.
         nesz_ok = {s: float(np.mean(np.isfinite(n[~nodata]) & (n[~nodata] > 1e-5))) if (~nodata).any() else 0.0
