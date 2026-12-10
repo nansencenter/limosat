@@ -56,8 +56,11 @@ def hv_method(recipe: dict, metadata: dict) -> str:
     """The HV denoising a recipe applies to a v2 frame with this metadata."""
     group = physical.ipf_group(float(metadata.get("ipf_version", 0)), metadata.get("platform", ""))
     method = recipe.get("hv_denoise_by_group", {}).get(group, recipe["hv_denoise"])
-    if method != "none" and not physical.nesz_available(metadata).get(physical.nesz_source(method)):
+    available = physical.nesz_available(metadata)
+    if method != "none" and not available.get(physical.nesz_source(method)):
         method = recipe["hv_denoise_fallback"]
+    if method != "none" and not available.get(physical.nesz_source(method)):
+        method = "none"                             # no usable noise LUT in the product (all-zero annotation)
     if method not in physical.HV_METHODS:
         raise ValueError(f"unknown HV denoising {method!r}")
     return method

@@ -480,6 +480,13 @@ def process(task):
 
         t = time.time()
         nodata = ~(hh > 0)
+        # A NESZ is offered only if it is physically plausible (> -50 dB; EW HV NESZ is -35..-20 dB) over 95 % of the
+        # data. Seen in the July 2020 gate: 10 slices (8 S1B, 2 S1A) labelled IPF 2.82 inside IPF 3.31 datatakes carry noise LUTs in
+        # sigma0 units; s1denoise applies the pre-2.90 DN scaling and returns ~-91 dB (ESA) / negative (NERSC), i.e.
+        # no denoising. Without this check the stored band was code 0, HV became the floor and jul P4 lost 1.5 pp.
+        nesz_ok = {s: float(np.mean(np.isfinite(n[~nodata]) & (n[~nodata] > 1e-5))) if (~nodata).any() else 0.0
+                   for s, n in nesz.items()}
+        nesz = {s: n for s, n in nesz.items() if nesz_ok[s] >= 0.95}
         mask = np.where(wm >= 2, phys.MASK_LAND, phys.MASK_SEA).astype(np.uint16)
         if border is not None:
             mask[border] = phys.MASK_BORDER
@@ -534,6 +541,7 @@ def process(task):
                         "nersc_tg": "s1denoise get_nesz_full_size('HV', 'NERSC_TG'), 2x2 mean" if tg_available
                         else None,
                         "available": {s: s in nesz for s in phys.NESZ_SOURCES},
+                        "plausible_share": nesz_ok,
                         "nersc_available": keys["available"], "nersc_keys": keys,
                         "nersc_tg_key": tg_key},
             "border_noise": {**border_info, "pixels_80m": int(border.sum()) if border is not None else 0},
