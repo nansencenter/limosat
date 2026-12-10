@@ -41,7 +41,7 @@ LORA_RANK, LORA_TARGETS = 8, ("q_proj", "k_proj", "v_proj", "merge")
 # above SIM_THR (opt model, skip_softmax). Source cells on open water (AMSR2 ASI <= NEG_SIC % on the source day) must
 # stay below SIM_THR - NEG_MARGIN against every target cell; water tiles are added so the model sees open ocean.
 ASI_ROOT = "/Data/sat/seachu/auxdata/bremen_asi_amsr2/n3125/v5.4"
-SIM_THR, NEG_SIC, NEG_MARGIN, WATER_TILES_PER_PAIR = 25.0, 5.0, 5.0, 2
+SIM_THR, NEG_SIC, NEG_MARGIN, WATER_TILES_PER_PAIR, POS_MARGIN = 25.0, 5.0, 5.0, 2, 5.0
 INDEX = os.environ.get("JOINT_INDEX", "joint_index.json")
 # v1 placed the target window on the local median drift, so every label sat near the same tile position and LoRA could
 # learn "match the same position" (jnt_v1: ~20 % estimates on open water, uniformly = the prior drift). v2 jitters it.
@@ -246,7 +246,7 @@ def matcher():
     return m, config
 
 
-def loss_fn(model, layer, batch, device, neg_weight=0.0):
+def loss_fn(model, layer, batch, device, neg_weight=0.0, pos_weight=0.0):
     import torch
     import torch.nn.functional as F
     img = torch.from_numpy(np.stack([b["img"] for b in batch])).to(device, torch.float32) / 255.0   # B x 6 x P x P
@@ -261,7 +261,7 @@ def loss_fn(model, layer, batch, device, neg_weight=0.0):
     C = c0.shape[-1]
     sim = torch.einsum("nlc,nsc->nls", c0 / C ** 0.5, c1 / C ** 0.5) / model.coarse_matching.temperature
     logc = F.log_softmax(sim, 1) + F.log_softmax(sim, 2)
-    losses, hits, negl, fps, recs = [], [], [], [], []
+    losses, hits, negl, fps, recs, posl = [], [], [], [], [], []
     zero = sim.sum() * 0.0
     for k, b in enumerate(batch):
         i = torch.as_tensor(b["i"], device=device); j = torch.as_tensor(b["j"], device=device)
@@ -272,6 +272,8 @@ def loss_fn(model, layer, batch, device, neg_weight=0.0):
             s = sim[k]
             mutual = (s[i].argmax(1) == j) & (s[:, j].argmax(0) == i) & (s[i, j] > SIM_THR)
             recs.append(float(mutual.float().mean()))
+            # v3: keep labelled matches above the production threshold (v2 lost recall@thr to the negatives)
+            posl.append(F.softplus((SIM_THR + POS_MARGIN) - s[i, j]).mean())
         if len(b.get("neg", ())):
             n_ = torch.as_tensor(b["neg"], device=device)
             mx = sim[k][n_].max(1).values
@@ -279,9 +281,10 @@ def loss_fn(model, layer, batch, device, neg_weight=0.0):
             fps.append(float((mx > SIM_THR).float().mean()))
     nll = torch.stack(losses).mean() if losses else zero
     nl = torch.stack(negl).mean() if negl else zero
+    pl = torch.stack(posl).mean() if posl else zero
     stats = dict(nll=float(nll), hit=float(np.mean(hits)) if hits else np.nan, rec=float(np.mean(recs)) if recs else np.nan,
                  neg=float(nl), fp=float(np.mean(fps)) if fps else np.nan)
-    return nll + neg_weight * nl + 0.01 * reg, stats
+    return nll + neg_weight * nl + pos_weight * pl + 0.01 * reg, stats
 
 
 def cmd_index(a):
@@ -351,7 +354,9 @@ def cmd_train(a):
         return (f"nll {v['nll']:.3f} hit {v['hit']:.3f} recall@thr {v['rec']:.3f} | water: loss {v['neg']:.3f} "
                 f"false-match rate {v['fp']:.3f}")
 
-    def score(v):
+    def score(v):   # lower is better
+        if a.select == "recall":   # v3: production-like trade-off, recall at threshold minus water false matches
+            return -(v["rec"] - 2.0 * v["fp"])
         return v["nll"] + max(a.neg_weight, 1.0) * v["neg"]
 
     best = evaluate(); say(f"init: val {fmt(best)} ({len(val_batches) * 2} val tiles)")
@@ -359,7 +364,7 @@ def cmd_train(a):
     step, bad, t0 = 0, 0, time.time()
     while step < a.steps and bad < a.patience:
         batch = next(loader)
-        loss, st = loss_fn(m.model, layer, batch, device, a.neg_weight)
+        loss, st = loss_fn(m.model, layer, batch, device, a.neg_weight, a.pos_weight)
         opt.zero_grad(); loss.backward(); opt.step(); step += 1
         if step % 250 == 0:
             v = evaluate()
@@ -460,6 +465,7 @@ def main():
     t = sub.add_parser("train"); t.add_argument("--mode", choices=("frozen", "joint"), required=True)
     t.add_argument("--out", required=True); t.add_argument("--steps", type=int, default=6000)
     t.add_argument("--patience", type=int, default=8); t.add_argument("--neg-weight", type=float, default=0.0)
+    t.add_argument("--pos-weight", type=float, default=0.0); t.add_argument("--select", choices=("loss", "recall"), default="loss")
     t.add_argument("--input", choices=("layer", "fixmix"), default="layer"); t.add_argument("--lora-lr", type=float, default=3e-4)
     r = sub.add_parser("render"); r.add_argument("--name", required=True); r.add_argument("--windows", default="jul,oct")
     r.add_argument("--aois", default=""); r.add_argument("--limit", type=int, default=0)
