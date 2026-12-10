@@ -9,6 +9,8 @@ processes=${2:-3}
 config=$run/control/config.json
 [[ -f $config ]] || { echo "no $config" >&2; exit 1; }
 export PYTHONPATH=$LIMOSAT_SRC
+# hold every block of an AOI-week (~40 passes x ~60 blocks) and its frames: ~3 GB + ~5 GB per process
+export LIMOSAT_MOSAIC_BLOCKS=${LIMOSAT_MOSAIC_BLOCKS:-4000} LIMOSAT_MOSAIC_FRAMES=${LIMOSAT_MOSAIC_FRAMES:-24}
 export CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES:-0}
 limosat() { nice "$LIMOSAT_PY" -m limosat "$@"; }
 cd "$run"

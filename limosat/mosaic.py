@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
@@ -106,7 +107,9 @@ class _Frame:
 
 
 _FRAMES: OrderedDict = OrderedDict()
-_FRAME_CACHE_SIZE = 6
+# Cache sizes (values never depend on them). Coarse routing samples whole passes, so a run touches every block of
+# its passes again and again: hold them. Defaults ~1.4 GB of frames and ~0.15 GB of blocks per process.
+_FRAME_CACHE_SIZE = int(os.environ.get("LIMOSAT_MOSAIC_FRAMES", "6"))
 
 
 def _recipe_key(recipe: dict) -> str:
@@ -225,7 +228,7 @@ def fixmix(hh: np.ndarray, hv: np.ndarray, valid: np.ndarray, recipe: dict, crop
 
 
 _BLOCKS: OrderedDict = OrderedDict()
-_BLOCK_CACHE_SIZE = 192
+_BLOCK_CACHE_SIZE = int(os.environ.get("LIMOSAT_MOSAIC_BLOCKS", "192"))
 _GAUSS_MARGIN = 8
 
 
