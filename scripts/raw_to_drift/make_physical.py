@@ -36,6 +36,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("physical", HERE.parents[1] / "limosat" / "physical.py")
 phys = importlib.util.module_from_spec(_spec)
+sys.modules["physical"] = phys
 _spec.loader.exec_module(phys)
 
 LAND_DILATION_PX = 100     # production runtime mask (preprocess.load_scene_inputs), used only to fit IA slopes
