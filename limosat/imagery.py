@@ -17,6 +17,8 @@ from rasterio.transform import AffineTransformer, GCPTransformer
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 
+from . import mosaic
+
 
 @lru_cache(maxsize=4)
 def read_scene(
@@ -72,6 +74,15 @@ class _SceneTransform:
 @lru_cache(maxsize=64)
 def scene_transform(path: str | Path, analysis_epsg: int = 3413) -> _SceneTransform:
     """Return cached affine or thin-plate-spline pixel transforms."""
+    if mosaic.is_mosaic(path):
+        manifest = mosaic.load_manifest(str(path))
+        return _SceneTransform(
+            manifest.width,
+            manifest.height,
+            AffineTransformer(mosaic.affine(manifest)),
+            Transformer.from_crs(analysis_epsg, manifest.epsg, always_xy=True),
+            Transformer.from_crs(manifest.epsg, analysis_epsg, always_xy=True),
+        )
     with rasterio.open(path) as dataset:
         gcps, gcp_crs = dataset.gcps
         if gcps:
@@ -185,7 +196,26 @@ def _cached_target_validity(
     Pan-Arctic passes interleave many frames, so eight entries missed most
     lookups; 64 masks of an EW scene (~5k x 5k) hold about 1.7 GB.
     """
+    if mosaic.is_mosaic(path):
+        return mosaic.MosaicValidity(path)
     return TargetPixelValidity(path, analysis_epsg, invalid_from)
+
+
+class PhysicalFrameValidity(TargetPixelValidity):
+    """Endpoint check on a physical frame product (limosat/physical.py): frame data where the mask is not no-data."""
+
+    def __init__(self, path: str | Path, analysis_epsg: int = 3413) -> None:
+        from . import physical
+        self.transform = scene_transform(path, analysis_epsg)
+        with rasterio.open(path) as dataset:
+            self.mask = np.packbits(
+                dataset.read(physical.BANDS["mask"]) != physical.MASK_NODATA, axis=1
+            )
+
+
+@lru_cache(maxsize=64)
+def _cached_target_validity_frame(path: str, analysis_epsg: int) -> PhysicalFrameValidity:
+    return PhysicalFrameValidity(path, analysis_epsg)
 
 
 # Sibling frames are read only near their catalogue footprint, which traces the
@@ -273,6 +303,8 @@ def north_up_patch(
     invalid_from: int = 2,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Resample one projected north-up grayscale tile and validity mask."""
+    if mosaic.is_mosaic(path):
+        return mosaic.north_up_patch(path, center_xy_m, pixels, pixel_size_m, analysis_epsg)
     image, mask = read_scene(path, invalid_from)
     coarse_pixels = math.ceil((pixels - 1) / transform_grid_spacing_px) + 1
     offsets = np.linspace(

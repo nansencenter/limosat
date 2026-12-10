@@ -44,7 +44,7 @@ BANDING_STRIP_PX = 12      # ~1 km strips on either side of a sub-swath boundary
 BANDING_BLOCK_ROWS = 128   # ~10 km azimuth blocks
 BANDING_LOW_DB = -22.0     # HV block median below this = low backscatter (noise floor matters there)
 CREATION = ["TILED=YES", "BLOCKXSIZE=512", "BLOCKYSIZE=512", "COMPRESS=ZSTD", "ZSTD_LEVEL=9", "PREDICTOR=2",
-            "NUM_THREADS=2", "BIGTIFF=IF_SAFER"]
+            "NUM_THREADS=2", "BIGTIFF=IF_SAFER", "INTERLEAVE=BAND"]
 
 
 def git_commit(path: str | Path) -> str:
