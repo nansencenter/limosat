@@ -288,8 +288,10 @@ def render_window(manifest: Manifest, gcol0: int, grow0: int, width: int, height
 def north_up_patch(path, center_xy_m, pixels: int, pixel_size_m: float, analysis_epsg: int = 3413):
     """Same contract as imagery.north_up_patch: bilinear image and nearest validity on a north-up tile."""
     manifest = load_manifest(str(path))
-    if analysis_epsg != manifest.epsg or abs(pixel_size_m - manifest.pixel_m) > 1e-9:
-        raise ValueError("mosaic lattice and requested tile differ in CRS or pixel size")
+    if analysis_epsg != manifest.epsg:
+        raise ValueError("mosaic lattice and requested tile differ in CRS")
+    # Any tile pixel size is a bilinear point sample of the 80 m lattice image, as for a stored pass image
+    # (coarse routing asks for coarser tiles).
     px = manifest.pixel_m
     offsets = (np.arange(pixels) - (pixels - 1) / 2.0) * pixel_size_m
     # lattice continuous coordinates: value of lattice pixel c sits at x = (c + 0.5) px
