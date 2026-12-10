@@ -81,6 +81,8 @@ def main():
              "scene_checksums": run / "control/scene-checksums.json"}
     for key, value in paths.items():
         config[key] = str(value)
+    # manifests were (re)written: recorded checksums of earlier manifest files no longer apply
+    Path(paths["scene_checksums"]).unlink(missing_ok=True)
     (run / "control/config.json").write_text(json.dumps(config, indent=1, sort_keys=True))
     print(f"{run.name}: {len(features)} passes, {len(missing)} frames without a product {missing[:3]}")
 
