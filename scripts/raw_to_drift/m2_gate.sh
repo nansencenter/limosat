@@ -12,12 +12,6 @@ HERE=$RT/limosat/scripts/raw_to_drift
 export PYTHONPATH=$RT/limosat
 mkdir -p "$RUNS"
 while pgrep -f "make_physical.py $PH" > /dev/null; do sleep 60; done
-# the M1 test frame was made before the banding summary needed 8 blocks: remake it with this code
-first=$(head -1 "$RT/m2_frames.txt"); scene=$(basename "$first" .zip)
-if ! grep -q '"code_commit": "'"$(python3 -c "import json;print(json.load(open('$RT/limosat/CODE_VERSION'))['code_commit'])")" "$PH/$scene.json"; then
-  rm -f "$PH/$scene.tif" "$PH/$scene.json"
-  preproc "$HERE/make_physical.py" "$PH" "$first" --workers 1 | tail -1
-fi
 echo "== $(date +%T) products: $(ls $PH/*.tif | wc -l), failed: $(grep -c failed $RT/logs/phys_all.log)"
 
 link_run() {  # create the run under $RUNS and link it from $EXP/runs
