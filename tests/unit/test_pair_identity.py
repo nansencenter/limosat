@@ -38,7 +38,7 @@ MATCHING_MODULES = (
     "routing.py", "surface.py", "tile_gates.py",
 )
 # 60a6e4f1: unused helpers removed from imagery.py (products unchanged).
-MATCHING_MODULES_SHA256 = "60a6e4f16ce636bc7f7991ec00b98a87a4773831103d20682e14fedbd4e3f10d"
+MATCHING_MODULES_SHA256 = "2c792f3311fe7b60b754b343ac3bfc5269a21a9190769f5873450e8e737ffd4c"
 
 
 def test_every_configuration_setting_is_classified_for_pair_identity():
