@@ -24,6 +24,7 @@ from .planning import run_plan
 from .qc import QC_PROTOCOL_ID, ExtensionQCConfig, ScoredExtension, score_extensions
 from .store import file_sha256
 from .trajectory import PairSpec, TrajectoryPoint, _Done, compose_batches, sample_edge
+from .crs import ANALYSIS_CRS
 
 
 COMPOSITION_SCHEMA_VERSION = 1
@@ -470,7 +471,7 @@ def _metadata(
         "limosat.schema": name,
         "limosat.run_id": config.run_id,
         "limosat.config_sha256": config.sha256,
-        "limosat.crs": "EPSG:3413",
+        "limosat.crs": ANALYSIS_CRS,
         "limosat.coordinate_units": "metres",
         "limosat.time_zone": "UTC",
         **extra,

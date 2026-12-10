@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 
 from .tile_gates import ANCILLARY_FALLBACK_DAYS, nearest_day_offsets
+from .crs import ANALYSIS_EPSG
 
 LOGGER = logging.getLogger(__name__)
 
@@ -111,7 +112,7 @@ class AsiConcentration:
             from pyproj import Transformer
 
             with rasterio.open(self._path(day)) as source:
-                to_grid = Transformer.from_crs(3413, source.crs, always_xy=True).transform
+                to_grid = Transformer.from_crs(ANALYSIS_EPSG, source.crs, always_xy=True).transform
                 self._cache[key] = (to_grid, source.transform, source.read(1).astype(np.float32))
             if len(self._cache) > 16:
                 self._cache.pop(next(iter(self._cache)))

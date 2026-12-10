@@ -7,6 +7,7 @@ import json
 from dataclasses import asdict, dataclass, field as dataclass_field, fields, replace
 from pathlib import Path
 from typing import Any, TypeVar
+from .crs import ANALYSIS_CRS, ANALYSIS_EPSG
 
 
 @dataclass(frozen=True)
@@ -299,7 +300,7 @@ class RunConfig:
     database: str
     output_directory: str
     pair_product_directory: str = ""
-    analysis_epsg: int = 3413
+    analysis_epsg: int = ANALYSIS_EPSG
     pair_workers: int = 1
     matcher: MatcherConfig = dataclass_field(default_factory=MatcherConfig)
     field: FieldConfig = dataclass_field(default_factory=FieldConfig)
@@ -320,8 +321,11 @@ class RunConfig:
     def __post_init__(self) -> None:
         if not self.run_id.strip():
             raise ValueError("run_id cannot be empty")
-        if self.analysis_epsg != 3413:
-            raise ValueError("LiMOSAT coordinates are fixed to EPSG:3413")
+        if self.analysis_epsg != ANALYSIS_EPSG:
+            raise ValueError(
+                f"analysis_epsg {self.analysis_epsg} differs from the process CRS {ANALYSIS_CRS} "
+                "(set LIMOSAT_ANALYSIS_EPSG)"
+            )
         if self.pair_workers < 1:
             raise ValueError("pair_workers must be at least one")
         if self.matcher.device.startswith("cuda") and self.pair_workers != 1:

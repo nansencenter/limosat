@@ -16,6 +16,7 @@ from shapely import from_wkt
 from shapely.geometry import Point, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import transform
+from .crs import ANALYSIS_CRS, ANALYSIS_EPSG
 
 
 @dataclass(frozen=True)
@@ -130,7 +131,7 @@ class ImageCatalogue:
 
 
 
-def load_catalogue(path: str | Path, analysis_epsg: int = 3413) -> ImageCatalogue:
+def load_catalogue(path: str | Path, analysis_epsg: int = ANALYSIS_EPSG) -> ImageCatalogue:
     """Read CSV or GeoJSON with image_id, path, time_utc, and component_id."""
     catalogue_path = Path(path).resolve()
     if catalogue_path.suffix.lower() in {".json", ".geojson"}:
@@ -211,7 +212,7 @@ def _parse_utc(value: str) -> datetime:
 
 def _geojson_epsg(document: dict) -> int:
     name = str(
-        (document.get("crs") or {}).get("properties", {}).get("name", "EPSG:3413")
+        (document.get("crs") or {}).get("properties", {}).get("name", ANALYSIS_CRS)
     )
     try:
         return int(name.rsplit(":", 1)[-1])

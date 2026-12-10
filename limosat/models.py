@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 import numpy as np
+from .crs import ANALYSIS_CRS, ANALYSIS_EPSG
 
 
 @dataclass(frozen=True)
@@ -68,11 +69,11 @@ class DisplacementField:
     candidate_matches: np.ndarray
     support_radius_m: np.ndarray
     maximum_residual_m: np.ndarray
-    crs_epsg: int = 3413
+    crs_epsg: int = ANALYSIS_EPSG
 
     def __post_init__(self) -> None:
-        if self.crs_epsg != 3413:
-            raise ValueError("displacement fields must use EPSG:3413")
+        if self.crs_epsg != ANALYSIS_EPSG:
+            raise ValueError(f"displacement fields must use {ANALYSIS_CRS}")
         source = _xy(self.source_xy_m, "source_xy_m")
         displacement = _xy(self.displacement_m, "displacement_m")
         available = np.asarray(self.available, dtype=bool)

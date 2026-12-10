@@ -16,6 +16,7 @@ from pyproj import Transformer
 from rasterio.transform import AffineTransformer, GCPTransformer
 from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
+from .crs import ANALYSIS_EPSG
 
 
 @lru_cache(maxsize=4)
@@ -70,7 +71,7 @@ class _SceneTransform:
 
 
 @lru_cache(maxsize=64)
-def scene_transform(path: str | Path, analysis_epsg: int = 3413) -> _SceneTransform:
+def scene_transform(path: str | Path, analysis_epsg: int = ANALYSIS_EPSG) -> _SceneTransform:
     """Return cached affine or thin-plate-spline pixel transforms."""
     with rasterio.open(path) as dataset:
         gcps, gcp_crs = dataset.gcps
@@ -101,7 +102,7 @@ class TargetPixelValidity:
     """Check composed EPSG:3413 endpoints against one target scene's mask."""
 
     def __init__(
-        self, path: str | Path, analysis_epsg: int = 3413, invalid_from: int = 2
+        self, path: str | Path, analysis_epsg: int = ANALYSIS_EPSG, invalid_from: int = 2
     ) -> None:
         self.transform = scene_transform(path, analysis_epsg)
         # Bit-packed along rows: a stitched pass is ~1e9 pixels, and up to 64 masks are cached.
@@ -155,7 +156,7 @@ class PassPixelValidity:
     """
 
     def __init__(
-        self, image, siblings=(), analysis_epsg: int = 3413, invalid_from: int = 2
+        self, image, siblings=(), analysis_epsg: int = ANALYSIS_EPSG, invalid_from: int = 2
     ) -> None:
         self.target = _cached_target_validity(str(image.path), analysis_epsg, invalid_from)
         self.invalid_from = invalid_from
@@ -183,7 +184,7 @@ class PassPixelValidity:
         return valid
 
 
-def pass_pixel_validity_factory(images, analysis_epsg: int = 3413, invalid_from: int = 2):
+def pass_pixel_validity_factory(images, analysis_epsg: int = ANALYSIS_EPSG, invalid_from: int = 2):
     """Return ``image -> PassPixelValidity`` using catalogue acquisition passes."""
     passes: dict[tuple[str, int], list] = {}
     for image in images:
@@ -201,7 +202,7 @@ def pass_pixel_validity_factory(images, analysis_epsg: int = 3413, invalid_from:
     return factory
 
 
-def projected_footprint(path: str | Path, analysis_epsg: int = 3413) -> BaseGeometry:
+def projected_footprint(path: str | Path, analysis_epsg: int = ANALYSIS_EPSG) -> BaseGeometry:
     """Trace an image border in the analysis CRS."""
     scene = scene_transform(path, analysis_epsg)
     x = _border_pixels(scene.width)
@@ -221,7 +222,7 @@ def north_up_patch(
     center_xy_m: tuple[float, float],
     pixels: int,
     pixel_size_m: float,
-    analysis_epsg: int = 3413,
+    analysis_epsg: int = ANALYSIS_EPSG,
     transform_grid_spacing_px: int = 32,
     invalid_from: int = 2,
 ) -> tuple[np.ndarray, np.ndarray]:

@@ -56,9 +56,10 @@ from typing import Any
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from .crs import ANALYSIS_CRS, ANALYSIS_EPSG, SUPPORTED_EPSG
 
 SCHEMA_VERSION = "1.1.0"
-CRS = "EPSG:3413"
+CRS = ANALYSIS_CRS
 PRODUCT = "LiMOSAT-EfficientLoFTR"
 EXTENSIONS_FILE = "trajectory-extensions-qc-v1.parquet"
 COMPOSITION_MANIFEST = "composition-manifest-v1.json"
@@ -94,8 +95,8 @@ COLUMNS = (
            "previous files)."),
     Column("time", "timestamp_s_utc", False, "UTC", "Acquisition time of the Sentinel-1 scene of this observation."),
     Column("scene", "string", False, "", "Sentinel-1 product name of the scene this observation belongs to."),
-    Column("x_m", "float64", False, "m", "Position, EPSG:3413 x."),
-    Column("y_m", "float64", False, "m", "Position, EPSG:3413 y."),
+    Column("x_m", "float64", False, "m", f"Position, {ANALYSIS_CRS} x."),
+    Column("y_m", "float64", False, "m", f"Position, {ANALYSIS_CRS} y."),
     Column("dx_m", "float64", True, "m",
            "Displacement in x from the previous observation of the trajectory. Null on rows without displacement (the first row)."),
     Column("dy_m", "float64", True, "m",
@@ -495,14 +496,15 @@ def _lonlat(x: np.ndarray, y: np.ndarray, block: int = 4_000_000) -> tuple[np.nd
 def _crs_variable(ds) -> None:
     crs = ds.createVariable("crs", "i4")
     crs.grid_mapping_name = "polar_stereographic"
-    crs.straight_vertical_longitude_from_pole = -45.0
-    crs.latitude_of_projection_origin = 90.0
-    crs.standard_parallel = 70.0
+    params = SUPPORTED_EPSG[ANALYSIS_EPSG]
+    crs.straight_vertical_longitude_from_pole = params["straight_vertical_longitude_from_pole"]
+    crs.latitude_of_projection_origin = params["latitude_of_projection_origin"]
+    crs.standard_parallel = params["standard_parallel"]
     crs.false_easting = 0.0
     crs.false_northing = 0.0
     crs.semi_major_axis = 6378137.0
     crs.inverse_flattening = 298.257223563
-    crs.long_name = "NSIDC Sea Ice Polar Stereographic North (EPSG:3413)"
+    crs.long_name = params["long_name"]
     crs.epsg_code = CRS
     crs.crs_wkt = _pyproj().CRS.from_user_input(CRS).to_wkt()
 
