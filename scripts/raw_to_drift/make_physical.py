@@ -284,7 +284,7 @@ def process(task):
         drows, dcols = d.shape()
         if (drows, dcols) != (rows, cols):  # production crops arrays to the domain shape
             hh, hv, ia, mask = (a[:drows, :dcols] for a in (hh, hv, ia, mask))
-            hh_db, hv_db = hh_db[:drows, :dcols], hv_db[:drows, :dcols]
+            hh_db, hv_db, nodata = hh_db[:drows, :dcols], hv_db[:drows, :dcols], nodata[:drows, :dcols]
         s1d_path = Path(sys.modules["s1denoise"].__file__).resolve().parents[1]
         metadata = {
             "schema": phys.SCHEMA, "scene": scene, "sensor": "Sentinel-1 SAR", "platform": scene[:3],
