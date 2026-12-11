@@ -28,14 +28,12 @@ from .trajectory import PairSpec, TrajectoryPoint, _Done, compose_batches, sampl
 
 COMPOSITION_SCHEMA_VERSION = 1
 TRAJECTORY_POINT_SCHEMA_VERSION = 1
-TRAJECTORY_EXTENSION_SCHEMA_VERSION = 1
+TRAJECTORY_EXTENSION_SCHEMA_VERSION = 2
 
 
 def compose_primary(
     config: RunConfig,
     destination: str | Path,
-    *,
-    qc_config: ExtensionQCConfig | None = None,
 ) -> dict:
     """Write primary trajectory points and extensions without modifying SQLite."""
     output = Path(destination)
@@ -50,7 +48,7 @@ def compose_primary(
     # One physical bound: the matcher's maximum speed (43.2 km/day in production). Matching
     # already discards faster matches, so this only catches interpolation or fallback outliers.
     speed = config.matcher.maximum_speed_m_per_day
-    qc = qc_config or ExtensionQCConfig(configured_speed_m_per_day=speed, hard_speed_m_per_day=speed)
+    qc = ExtensionQCConfig(maximum_speed_m_per_day=speed)
     catalogue = load_catalogue(config.catalogue, config.analysis_epsg)
     plan = run_plan(config, catalogue)
     primary = tuple(item for item in plan.pairs if item.selection == "primary")
@@ -191,8 +189,7 @@ def compose_primary(
         "pair_product_set_sha256": product_set.hexdigest(),
         "qc": asdict(qc),
         "qc_policy": {
-            "hard_speed": "reject",
-            "configured_speed": "review",
+            "speed": "reject",
             "nearest_neighbour": "review_only",
             "neighbour_scope": "exact image pair, leave one out",
         },
@@ -371,12 +368,11 @@ def _extension_row(value: ScoredExtension) -> dict:
         "local_median_dy_m": value.local_median_dy_m,
         "local_residual_m": value.local_residual_m,
         "local_robust_z": value.local_robust_z,
-        "exceeds_configured_speed": value.exceeds_configured_speed,
-        "hard_speed_reject": value.hard_speed_reject,
+        "speed_reject": value.speed_reject,
         "local_neighbour_review": value.local_neighbour_review,
         "qc_status": value.qc_status,
         "qc_reasons": value.qc_reasons,
-        "accepted": not value.hard_speed_reject,
+        "accepted": not value.speed_reject,
     }
 
 
@@ -439,8 +435,7 @@ def _extension_schema(
         ("local_median_dy_m", pa.float64()),
         ("local_residual_m", pa.float64()),
         ("local_robust_z", pa.float64()),
-        ("exceeds_configured_speed", pa.bool_()),
-        ("hard_speed_reject", pa.bool_()),
+        ("speed_reject", pa.bool_()),
         ("local_neighbour_review", pa.bool_()),
         ("qc_status", pa.string()),
         ("qc_reasons", pa.string()),
