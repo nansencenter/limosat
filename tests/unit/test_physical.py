@@ -117,3 +117,65 @@ def test_downsample_mean_2x2():
     a = np.arange(16, dtype=np.float32).reshape(4, 4)
     out = w.downsample_mean_2x2(a, (2, 2))
     assert out.shape == (2, 2)
+
+
+def _product(path, x0, y0, size=200, hv_db=-24.0):
+    """A small physical product on an EPSG:3413 GCP grid (80 m pixels, north up)."""
+    import json as _json
+
+    import rasterio
+    from rasterio.control import GroundControlPoint
+
+    name = Path(path).stem
+    metadata = {"schema": physical.SCHEMA, "scene": name, "platform": name[:3], "ipf_version": 3.31,
+                "hv_nesz": {"available": {"esa": True, "nersc": True, "nersc_tg": False}},
+                "ia_slope_db_per_deg": {"hh": -0.2, "hv": {"none": 0.0, "nersc_texture": 0.0}}}
+    gcps = [GroundControlPoint(row=r, col=c, x=x0 + c * 80.0, y=y0 - r * 80.0)
+            for r in (0, size // 2, size) for c in (0, size // 2, size)]
+    yy, xx = np.mgrid[0:size, 0:size]
+    hh = physical.encode_db(10 ** ((-15.0 + 2 * np.sin(xx / 7.0) * np.cos(yy / 9.0)) / 10))
+    bands = [hh, physical.encode_db(np.full((size, size), 10 ** (hv_db / 10))),
+             physical.encode_ia(np.full((size, size), 35.0)), np.zeros((size, size), np.uint16),
+             physical.encode_db(np.full((size, size), 10 ** (-30 / 10))),
+             physical.encode_db(np.full((size, size), 10 ** (-30 / 10))), np.zeros((size, size), np.uint16)]
+    with rasterio.open(path, "w", driver="GTiff", width=size, height=size, count=7, dtype="uint16",
+                       gcps=gcps, crs="EPSG:3413") as dataset:
+        for k, band in enumerate(bands, 1):
+            dataset.write(band, k)
+        dataset.update_tags(**{physical.TAG: _json.dumps(metadata)})
+    Path(path).with_suffix(".json").write_text(_json.dumps(metadata))
+
+
+def test_mosaic_passes_from_products(tmp_path):
+    from types import SimpleNamespace
+
+    from limosat.catalog import load_catalogue
+    from limosat.imagery import _cached_target_validity, north_up_patch
+    from limosat.passes import mosaic_catalogue
+
+    first = tmp_path / "S1B_EW_GRDM_1SDH_20180204T200538_20180204T200638_009478_0110C4_AAAA.tif"
+    second = tmp_path / "S1B_EW_GRDM_1SDH_20180204T200638_20180204T200738_009478_0110C4_BBBB.tif"
+    other = tmp_path / "S1A_EW_GRDM_1SDH_20180205T100000_20180205T100100_020500_0230A0_CCCC.tif"
+    _product(first, 100_000.0, -500_000.0)
+    _product(second, 100_000.0, -500_000.0 - 190 * 80.0)        # 10 rows of overlap
+    _product(other, 104_000.0, -504_000.0)
+    config = SimpleNamespace(analysis_epsg=3413, matcher=SimpleNamespace(pixel_size_m=80.0))
+    result = mosaic_catalogue(config, [second, other, first], tmp_path / "manifests", tmp_path / "passes.json")
+    assert (result["frames"], result["passes"]) == (3, 2)
+
+    catalogue = load_catalogue(tmp_path / "passes.json")
+    passes = {record.image_id: record for record in catalogue.records}
+    pass_b = passes["S1B_EW_GRDM_1SDH_20180204T200538_20180204T200738_009478_0110C4_PASS02"]
+    assert pass_b.path.name.endswith(mosaic.SUFFIX)
+    manifest = mosaic.load_manifest(str(pass_b.path))
+    assert [Path(p).name for p in manifest.frames] == [first.name, second.name]          # earliest first
+    assert manifest.height >= 380 and manifest.width >= 200
+    # time of a position comes from the frame that covers it
+    assert pass_b.time_at((108_000.0, -510_000.0)).isoformat() == "2018-02-04T20:05:38+00:00"
+    assert pass_b.time_at((108_000.0, -525_000.0)).isoformat() == "2018-02-04T20:06:38+00:00"
+
+    patch, valid = north_up_patch(pass_b.path, (108_000.0, -515_000.0), 128, 80.0)   # across the frame seam
+    assert valid.all() and patch[valid].std() > 0
+    outside = _cached_target_validity(str(pass_b.path), 3413, 2)(np.array([[108_000.0, -515_000.0],
+                                                                         [300_000.0, -515_000.0]]))
+    assert list(outside) == [True, False]

@@ -107,7 +107,7 @@ def load_manifest(path: str) -> Manifest:
 
 def write_manifest(path, pass_id, frames, recipe, col0, row0, width, height, clip_bounds_m=None,
                    pixel_m=80.0, epsg=3413, extra=None) -> dict:
-    """``frames``: [{"path", "sha256", "start"}], written earliest first."""
+    """``frames``: [{"path", "start", ...identity such as "sidecar_sha256"}], written earliest first."""
     document = {
         "schema": SCHEMA, "pass_id": pass_id,
         "frames": sorted(frames, key=lambda f: f["start"]),
