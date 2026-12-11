@@ -143,20 +143,14 @@ def sample_edge(
     identities: Sequence[str],
     queries: np.ndarray,
     field_config: FieldConfig,
-    target_validity: TargetValidity | None = None,
 ) -> PairSamples:
-    """Sample a pair field at ``queries`` (the positions of ``identities``, ascending)."""
+    """Sample a pair field at ``queries`` (the positions of ``identities``, ascending); target validity is applied
+    afterwards by the composition (``_valid_targets``)."""
     empty = PairSamples(edge.field.pair_id, (), np.empty((0, 2)), np.empty(0), np.empty(0), np.empty(0))
     if not len(identities):
         return empty
     sampled = sample_points(edge.field, queries, field_config, edge.matches)
     indices = np.flatnonzero(sampled.available)
-    if target_validity is not None and len(indices):
-        target_xy = queries[indices] + sampled.displacement_m[indices]
-        valid = np.asarray(target_validity(target_xy), dtype=bool)
-        if valid.shape != (len(indices),):
-            raise ValueError("target validity must return one flag per endpoint")
-        indices = indices[valid]
     return PairSamples(
         edge.field.pair_id,
         tuple(identities[i] for i in indices),
@@ -225,36 +219,6 @@ def _choose(
             float(values.maximum_residual_m[k]),
         )
     return chosen
-
-
-def iter_global_trajectory_batches(
-    edges: Sequence[FieldEdge],
-    images: Sequence[ImageRecord],
-    field_config: FieldConfig,
-    trajectory_config: TrajectoryConfig,
-    *,
-    target_validity_factory: TargetValidityFactory | None = None,
-    seed_filter_factory: SeedFilterFactory | None = None,
-) -> Iterator[TrajectoryBatch]:
-    """Compose in-memory pair fields (see ``compose_batches``), sampling each pair in this
-    process as soon as its source image is complete."""
-    by_id = {edge.field.pair_id: edge for edge in edges}
-
-    def submit(pair_id, identities, queries, target_step):
-        return _Done(sample_edge(by_id[pair_id], identities, queries, field_config))
-
-    def nodes(pair_id):
-        field = by_id[pair_id].field
-        return field.source_xy_m[field.available]
-
-    specs = [
-        PairSpec(edge.field.pair_id, edge.field.source_image_id, edge.field.target_image_id,
-                 edge.field.source_time_utc)
-        for edge in edges
-    ]
-    yield from compose_batches(specs, images, trajectory_config, nodes=nodes, submit=submit,
-                               target_validity_factory=target_validity_factory,
-                               seed_filter_factory=seed_filter_factory)
 
 
 class _Done:

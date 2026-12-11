@@ -388,26 +388,22 @@ def load_config(path: str | Path) -> RunConfig:
     for name in ("repository", "checkpoint"):
         if matcher_values.get(name):
             matcher_values[name] = str(_resolve_path(base, matcher_values[name]))
-    resolved["matcher"] = _construct(MatcherConfig, _without_removed(matcher_values, "matcher"))
-    resolved["field"] = _construct(FieldConfig, _without_removed(resolved.get("field", {}), "field"))
-    resolved["routing"] = _construct(
-        RoutingConfig, _without_removed(resolved.get("routing", {}), "routing")
-    )
+    resolved["matcher"] = _construct(MatcherConfig, matcher_values)
+    resolved["field"] = _construct(FieldConfig, resolved.get("field", {}))
+    resolved["routing"] = _construct(RoutingConfig, resolved.get("routing", {}))
     open_water_values = dict(resolved.get("open_water", {}))
     if open_water_values.get("sic_root"):
         open_water_values["sic_root"] = str(
             _resolve_path(base, open_water_values["sic_root"])
         )
     resolved["open_water"] = _construct(OpenWaterConfig, open_water_values)
-    resolved["trajectories"] = _construct(
-        TrajectoryConfig, _without_removed(resolved.get("trajectories", {}), "trajectories")
-    )
+    resolved["trajectories"] = _construct(TrajectoryConfig, resolved.get("trajectories", {}))
     surface_values = dict(resolved.get("surface", {}))
     for name in ("land_raster", "point_sic_root", "point_sic_fallback_root"):
         if surface_values.get(name):
             surface_values[name] = str(_resolve_path(base, surface_values[name]))
     resolved["surface"] = _construct(SurfaceConfig, surface_values)
-    return _construct(RunConfig, _without_removed(resolved, "run"))
+    return _construct(RunConfig, resolved)
 
 
 def _construct(cls: type[T], values: dict[str, Any]) -> T:
@@ -427,98 +423,3 @@ def _require_positive(values: dict[str, Any]) -> None:
     invalid = [name for name, value in values.items() if float(value) <= 0]
     if invalid:
         raise ValueError(f"values must be positive: {invalid}")
-
-
-_ANY = object()
-# Settings of removed methods. Configurations written before their removal still load
-# when these describe the kept method: _ANY values are ignored (they never changed the
-# kept path, or the kept path replaced them), others must equal the kept behaviour.
-_REMOVED_SETTINGS = {
-    "run": {"retain_pair_matches": True},
-    "matcher": {
-        # Layered tile layouts and cached lattice sampling (tested 2026, not adopted).
-        "tile_grid_offsets": [[0.0, 0.0]],
-        "masked_rematch_target_valid_fraction": 0.0,
-        "layout_dedup_m": _ANY,
-        "layout_field_merge": _ANY,
-        "layout_gap_minimum_agreeing_matches": _ANY,
-        "layout_gap_agreement_distance_m": _ANY,
-        "tile_sampling": _ANY,
-        # Matcher threshold and tile contrast (melt-season tests, not adopted).
-        "coarse_confidence_threshold": None,
-        "tile_contrast": "scene",
-    },
-    "field": {
-        # The gated fallback at composition replaced these switches.
-        "strong_match_score": _ANY,
-        "missing_node_fallback": False,
-        "refield": _ANY,
-        "shear_point_estimates": _ANY,
-    },
-    "routing": {
-        "primary_selection": "next_observation",
-        # Pair allow-list for experiments: empty planned every pair.
-        "candidate_pair_ids": [],
-        # Ignored by next-observation selection, so any value describes the kept method.
-        "primary_maximum_pairs_per_target": _ANY,
-        "source_coverage_completion": False,
-        "source_coverage_minimum_cells": _ANY,
-        "primary_tiles": "all",
-        "prior_displacement_file": "",
-        "targeted_recovery": _ANY,
-        "maximum_recovery_elapsed_hours": _ANY,
-        "recovery_target_policy": _ANY,
-        "recovery_minimum_target_valid_fraction": _ANY,
-        "recovery_target_valid_window_m": _ANY,
-        "targeted_selection_buffer_m": _ANY,
-        # Primary pairs have no preceding field, so the sequential modes never applied.
-        "mode": _ANY,
-        "initial": "phase_correlation",
-        "phase_correlation_failure": _ANY,
-        "coarse_matching": True,
-        "coarse_window_stride": 1,
-    },
-    "trajectories": {
-        "convergence_audit_radius_m": _ANY,
-        # Seeding could be switched off; it never was.
-        "add_as_coverage_enters": True,
-        # Merging young duplicate trajectories and the seed live window (Dec 2026): both
-        # repaired seeding duplicates, which predicted occupancy now prevents.
-        "merge_radius_m": None,
-        "merge_maximum_younger_age_hours": None,
-        "seed_live_window_hours": None,
-        "seed_lookahead": True,
-        # Continuing from any earlier observation made trajectories trees (Dec 2026): each
-        # trajectory is now one path in time.
-        "continue_from_latest_only": True,
-    },
-}
-# Renamed settings: old name -> current name.
-_RENAMED_SETTINGS = {
-    "field": {
-        "gap_fill_point_neighbour_count": "point_neighbour_count",
-        "gap_fill_point_minimum_agreeing_matches": "point_minimum_agreeing_matches",
-        "gap_fill_point_neighbour_distance_m": "point_neighbour_distance_m",
-        "gap_fill_point_agreement_distance_m": "point_agreement_distance_m",
-        "gap_fill_rigid_edge_m": "rigid_bridge_edge_m",
-        "gap_fill_rigid_spread_m": "rigid_bridge_spread_m",
-    },
-}
-
-
-def _without_removed(values: dict[str, Any], section: str) -> dict[str, Any]:
-    kept = dict(values)
-    for old, new in _RENAMED_SETTINGS.get(section, {}).items():
-        if old in kept:
-            value = kept.pop(old)
-            if value is not None:
-                kept.setdefault(new, value)
-    for name, required in _REMOVED_SETTINGS.get(section, {}).items():
-        if name in kept:
-            value = kept.pop(name)
-            if required is not _ANY and value != required:
-                raise ValueError(
-                    f"{section}.{name} = {value!r} selects a removed method; "
-                    f"only {required!r} is supported"
-                )
-    return kept

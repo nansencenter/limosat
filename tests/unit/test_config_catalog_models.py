@@ -141,25 +141,3 @@ def test_catalogue_accepts_production_stac_properties(tmp_path):
     assert record.image_id == name
     assert record.platform == "S1B"
     assert record.absolute_orbit == 20_959
-
-
-def test_configurations_of_removed_options_load_when_they_describe_the_kept_method(tmp_path):
-    import json
-    from limosat.config import load_config
-    values = {
-        "run_id": "run", "catalogue": "c", "database": "d", "output_directory": "o",
-        "retain_pair_matches": True,
-        "matcher": {"tile_grid_offsets": [[0.0, 0.0]], "tile_sampling": "per_tile", "tile_contrast": "scene"},
-        "field": {"refield": True, "strong_match_score": 0.0, "shear_point_estimates": True,
-                  "gap_fill_point_neighbour_count": 16, "gap_fill_rigid_edge_m": 10_000.0},
-        "routing": {"mode": "sequential_local", "coarse_matching": True, "coarse_window_stride": 1},
-    }
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(values))
-    config = load_config(path)
-    assert config.field.point_neighbour_count == 16
-    assert config.field.rigid_bridge_edge_m == 10_000.0
-    values["matcher"]["tile_grid_offsets"] = [[0.0, 0.0], [0.5, 0.5]]
-    path.write_text(json.dumps(values))
-    with pytest.raises(ValueError, match="removed method"):
-        load_config(path)
