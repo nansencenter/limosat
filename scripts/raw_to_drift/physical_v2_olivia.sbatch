@@ -5,7 +5,7 @@
 #SBATCH --time=12:00:00
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=32
-#SBATCH --mem=240G
+#SBATCH --mem=128G
 #SBATCH --output=/cluster/work/projects/nn9878k/seachu/s1_physical_v2/logs/%x-%A_%a.out
 #SBATCH --error=/cluster/work/projects/nn9878k/seachu/s1_physical_v2/logs/%x-%A_%a.out
 # Physical product v2 (limosat branch raw-to-drift) for a list of raw EW zips read straight from NIRD.
@@ -14,7 +14,7 @@
 #   PRESTAGE=1: download the AUX_CAL files for every frame of every chunk and exit (run once, alone, before the array).
 set -euo pipefail
 P=/cluster/projects/nn9878k/seachu
-CODE=${CODE:-$P/limosat-raw-to-drift-0d714ee}
+CODE=${CODE:-$P/limosat-raw-to-drift-99941b7}
 PY=$P/envs/arktalas_vae_s1denoise_v3/bin/python
 export PYTHONPATH=$P/src/sentinel1denoised-ff0989a
 export XDG_DATA_HOME=$P/s1denoise-aux
