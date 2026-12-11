@@ -23,7 +23,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[2]))  # a PYTHONPATH limosat (e.g. a minimal shim) wins
-from limosat import mosaic, physical  # noqa: E402
+from limosat import mosaic  # noqa: E402
 
 FIELDS = ["scene", "platform", "ipf", "issue", "detail", "action", "product_commit", "product_dir", "found"]
 

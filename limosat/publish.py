@@ -116,8 +116,6 @@ COLUMNS = (
            + ". Flags never split trajectories; displacements rejected by the hard speed limit are not published. "
            "Null on rows without displacement."),
 )
-COLUMN_NAMES = tuple(column.name for column in COLUMNS)
-
 # Columns read from the composition's extensions table.
 SOURCE_COLUMNS = (
     "trajectory_id", "start_time_utc", "end_time_utc", "elapsed_seconds", "source_image_id", "target_image_id",
