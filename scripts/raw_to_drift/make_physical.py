@@ -427,7 +427,8 @@ def write_annotations(frame: str, out: Path) -> int:
 # ---------------------------------------------------------------- one frame
 
 def process(task):
-    frame, out_dir, s1d_commit = task
+    frame, out_dir, s1d_commit, *rest = task
+    qc = rest[0] if rest else "policy"
     scene = Path(frame).name.removesuffix(".zip").removesuffix(".SAFE")
     out = Path(out_dir) / f"{scene}.tif"
     if out.exists() and out.with_suffix(".json").exists():
@@ -444,9 +445,9 @@ def process(task):
         platform = scene[:3]
         rows_f, cols_f = image.shape("HH")
         shape = (rows_f // 2, cols_f // 2)
-        hh_full = np.nan_to_num(image.get_raw_sigma0_full_size("HH"), nan=0.0)
+        hh_full = np.nan_to_num(image.get_raw_sigma0_full_size("HH"), nan=0.0, copy=False)
         hh = downsample_mean_2x2(hh_full, shape); del hh_full
-        hv_full = np.nan_to_num(image.get_raw_sigma0_full_size("HV"), nan=0.0)
+        hv_full = np.nan_to_num(image.get_raw_sigma0_full_size("HV"), nan=0.0, copy=False)
         hv = downsample_mean_2x2(hv_full, shape); del hv_full
         steps["calibrate_s"] = time.time() - t
 
@@ -474,6 +475,7 @@ def process(task):
         border = None
         if border_full is not None:
             border = border_full[: shape[0] * 2, : shape[1] * 2].reshape(shape[0], 2, shape[1], 2).any(axis=(1, 3))
+        del border_full
         swath = image.subswathIndexMap("HV")[::2, ::2][: shape[0], : shape[1]]
         aux_cal = Path(image.xml.auxiliaryCalibration_file).parents[1].name
         steps["geometry_s"] = time.time() - t
@@ -501,17 +503,22 @@ def process(task):
         hh_db, hv_raw_db = _db(hh), _db(hv)
         fit_valid = data & ~(ndi.maximum_filter(wm, size=LAND_DILATION_PX) >= 2)
         bounds = subswath_boundaries(swath)
+        # QC (IA slope, banding, below-noise share) for raw HV and the method the read-time policy will use; "all"
+        # (audits) does every method with a NESZ. A recipe choosing another method gets the fallback IA slope.
+        policy_method = phys.choose_hv_method(ipf, platform, {s: True for s in nesz})
+        qc_methods = [m for m in phys.HV_METHODS[1:] if phys.nesz_source(m) in nesz] if qc == "all" \
+            else [m for m in (policy_method,) if m != "none"]
         hv_variants = {"none": hv_raw_db}
-        for method in phys.HV_METHODS[1:]:
-            source = phys.nesz_source(method)
-            if source in nesz:
-                hv_variants[method] = _db(phys.hv_denoised(hv, nesz[source], method, valid=data))
+        for method in qc_methods:
+            hv_variants[method] = _db(phys.hv_denoised(hv, nesz[phys.nesz_source(method)], method, valid=data))
         slopes = {"hh": fit_ia_slope(hh_db, ia, fit_valid),
                   "hv": {m: fit_ia_slope(v, ia, fit_valid) for m, v in hv_variants.items()}}
         band = {m: banding(v, bounds, BANDING_LOW_DB) for m, v in hv_variants.items()}
         # NESZ-shape check without the texture step's smoothing: raw - NESZ + mean(NESZ) keeps the total power and
         # stays positive, so the step across a sub-swath boundary measures the NESZ error itself.
         for source, n in nesz.items():
+            if qc != "all" and source not in {phys.nesz_source(m) for m in qc_methods}:
+                continue
             ok = data & np.isfinite(n)
             flat = np.where(ok, hv - n + np.float32(np.nanmean(n[ok])), np.nan)
             band[f"{source}_flattened"] = banding(_db(flat), bounds, BANDING_LOW_DB)
@@ -551,6 +558,7 @@ def process(task):
                         "nersc_available": keys["available"], "nersc_keys": keys,
                         "nersc_tg_key": tg_key},
             "border_noise": {**border_info, "pixels_80m": int(border.sum()) if border is not None else 0},
+            "hv_policy_method": policy_method, "qc_methods": ["none", *qc_methods],
             "ia_slope_db_per_deg": slopes,
             "ia_slope_fit": "median dB per 1-deg bin, sqrt(count)-weighted line, MOD44W land dilated 100 px excluded",
             "banding": {"hv": band, "hh": band_hh,
@@ -566,6 +574,7 @@ def process(task):
             "band_names": ["sigma0_HH_dB_code", "sigma0_HV_dB_code", "incidence_angle_code", "mask",
                            "nesz_HV_ESA_dB_code", "nesz_HV_NERSC_dB_code", "nesz_HV_NERSC_TG_dB_code"],
         }
+        del hv_variants, hh_db, hv_raw_db, fit_valid, sea, data, nodata, swath, wm, image   # memory before encoding
         nesz_bands = [phys.encode_db(nesz[s]) if s in nesz else np.zeros(shape, np.uint16) for s in phys.NESZ_SOURCES]
         write_geotiff(out, [phys.encode_db(hh), phys.encode_db(hv), phys.encode_ia(ia), mask, *nesz_bands],
                       gcps, wkt, metadata)
@@ -586,6 +595,8 @@ def main():
     p.add_argument("out_dir")
     p.add_argument("frames", nargs="+")
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--qc", choices=("policy", "all"), default="policy",
+                   help="QC raw HV + the policy's HV method (default) or every method with a NESZ (audits)")
     p.add_argument("--prestage-only", action="store_true", help="download the AUX_CAL files the frames need, then exit")
     p.add_argument("--s1denoise-commit", default="ff0989a",
                    help="refuse to run unless the imported s1denoise checkout is at this commit (prefix)")
@@ -604,7 +615,7 @@ def main():
     if a.prestage_only:
         return
     Path(a.out_dir).mkdir(parents=True, exist_ok=True)
-    tasks = [(f, a.out_dir, commit) for f in frames]
+    tasks = [(f, a.out_dir, commit, a.qc) for f in frames]
     # multiprocessing.Pool recycles workers safely; ProcessPoolExecutor(max_tasks_per_child) deadlocked on Python 3.11
     # when every worker reached its limit at once (seen at 160/282 = 16 workers x 10 tasks).
     import multiprocessing

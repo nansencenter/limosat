@@ -140,6 +140,30 @@ def ipf_group(ipf: float, platform: str = "") -> str:
     return "ipf>=3.40"
 
 
+# HV denoising policy (read time; the writer also uses it to choose which variant to QC). From the IPF-group audit
+# (notes raw-to-drift/ipf_audit): flattened HV banding medians 0.4-0.8 dB with the chosen NESZ in every group, against
+# 1.7 (ESA, 2.50-2.90) and 4.4 dB (ESA/NERSC, < 2.50) otherwise. When the chosen NESZ is not offered (no coefficients,
+# or implausible) the fallbacks are tried in order, then none: NERSC_TG first, as it beats ESA in 2.50-3.40
+# (0.55-0.62 vs 0.68-1.7 dB) and was the only valid NESZ in 55 early-IPF-2.90 S1A frames of 13-15 Mar 2018.
+HV_DENOISE = "nersc_texture"
+HV_DENOISE_FALLBACK = ("nersc_tg_texture", "esa_texture")
+HV_DENOISE_BY_GROUP = {"ipf<2.50": "nersc_tg_texture", "ipf>=3.40": "esa_texture", "S1C": "esa_texture",
+                       "S1D": "esa_texture"}
+
+
+def choose_hv_method(ipf: float, platform: str, available: dict, default: str = HV_DENOISE,
+                     fallback=HV_DENOISE_FALLBACK, by_group: dict | None = None) -> str:
+    """First HV denoising method of (group override or default, *fallback, none) whose NESZ the product offers."""
+    by_group = HV_DENOISE_BY_GROUP if by_group is None else by_group
+    method = by_group.get(ipf_group(ipf, platform), default)
+    for candidate in [method] + ([fallback] if isinstance(fallback, str) else list(fallback)) + ["none"]:
+        if candidate == "none" or available.get(nesz_source(candidate)):
+            if candidate not in HV_METHODS:
+                raise ValueError(f"unknown HV denoising {candidate!r}")
+            return candidate
+    return "none"
+
+
 @dataclass(frozen=True)
 class PhysicalFrame:
     """Decoded physical product of one frame (80 m GCP grid)."""

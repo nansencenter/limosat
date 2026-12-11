@@ -42,31 +42,18 @@ FIXMIX_DEFAULTS = {
     "ia_slope": "fitted", "hh_slope_fallback_db_per_deg": -0.22, "hv_slope_fallback_db_per_deg": 0.0,
     "quantisation": "u16",
     # v2 products store HV without noise removal; the recipe chooses it (v1 products are already denoised).
-    # hv_denoise_by_group: {physical.ipf_group(...): method} overrides; when the chosen NESZ is not offered by the
-    # product (no coefficients, or implausible: see make_physical) the methods in hv_denoise_fallback are tried in
-    # order, then none. NERSC_TG first: it beats ESA in 2.50-3.40 (0.55-0.62 vs 0.68-1.7 dB) and raw HV everywhere it
-    # exists; it was the only valid NESZ in 55 early-IPF-2.90 S1A frames of 13-15 Mar 2018 (ESA/NERSC > -10 dB).
-    # Policy from the IPF-group audit (notes raw-to-drift/ipf_audit): flattened HV banding medians 0.4-0.8 dB with
-    # the chosen NESZ in every group, against 1.7 (ESA, 2.50-2.90) and 4.4 dB (ESA/NERSC, < 2.50) otherwise.
-    "hv_denoise": "nersc_texture", "hv_denoise_fallback": ["nersc_tg_texture", "esa_texture"],
-    "hv_denoise_by_group": {"ipf<2.50": "nersc_tg_texture", "ipf>=3.40": "esa_texture", "S1C": "esa_texture",
-                            "S1D": "esa_texture"},
+    # hv_denoise_by_group: {physical.ipf_group(...): method} overrides; hv_denoise_fallback: tried in order when the
+    # product does not offer the chosen NESZ, then none. Defaults and their evidence: physical.HV_DENOISE*.
+    "hv_denoise": physical.HV_DENOISE, "hv_denoise_fallback": list(physical.HV_DENOISE_FALLBACK),
+    "hv_denoise_by_group": dict(physical.HV_DENOISE_BY_GROUP),
 }
 
 
 def hv_method(recipe: dict, metadata: dict) -> str:
     """The HV denoising a recipe applies to a v2 frame with this metadata."""
-    group = physical.ipf_group(float(metadata.get("ipf_version", 0)), metadata.get("platform", ""))
-    method = recipe.get("hv_denoise_by_group", {}).get(group, recipe["hv_denoise"])
-    available = physical.nesz_available(metadata)
-    fallback = recipe["hv_denoise_fallback"]
-    for candidate in [method] + ([fallback] if isinstance(fallback, str) else list(fallback)) + ["none"]:
-        if candidate == "none" or available.get(physical.nesz_source(candidate)):
-            method = candidate
-            break
-    if method not in physical.HV_METHODS:
-        raise ValueError(f"unknown HV denoising {method!r}")
-    return method
+    return physical.choose_hv_method(float(metadata.get("ipf_version", 0)), metadata.get("platform", ""),
+                                     physical.nesz_available(metadata), recipe["hv_denoise"],
+                                     recipe["hv_denoise_fallback"], recipe.get("hv_denoise_by_group", {}))
 
 
 def frame_inputs(frame: physical.PhysicalFrame, recipe: dict) -> tuple[np.ndarray, np.ndarray, str]:
