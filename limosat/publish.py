@@ -57,16 +57,14 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-SCHEMA_VERSION = "1.1.0"
+SCHEMA_VERSION = "1.2.0"
 CRS = "EPSG:3413"
 PRODUCT = "LiMOSAT-EfficientLoFTR"
 EXTENSIONS_FILE = "trajectory-extensions-qc-v1.parquet"
 COMPOSITION_MANIFEST = "composition-manifest-v1.json"
 
-FLAG_BITS = {"EXCEEDS_CONFIGURED_SPEED": 0, "LOCAL_NEIGHBOUR_REVIEW": 1}
+FLAG_BITS = {"LOCAL_NEIGHBOUR_REVIEW": 0}
 FLAG_DESCRIPTIONS = {
-    "EXCEEDS_CONFIGURED_SPEED": "the displacement speed is above the speed the matcher is configured for (review flag, the "
-    "displacement is kept)",
     "LOCAL_NEIGHBOUR_REVIEW": "the displacement differs strongly from the other displacements between the same two scenes within "
     "the neighbour search radius (review flag, the displacement is kept)",
 }
@@ -113,14 +111,14 @@ COLUMNS = (
     Column("quality_flags", "uint8", True, "",
            "Bit mask describing the displacement arriving at this observation: "
            + "; ".join(f"bit {bit} {name}" for name, bit in FLAG_BITS.items())
-           + ". Flags never split trajectories; displacements rejected by the hard speed limit are not published. "
+           + ". Flags never split trajectories; displacements above the speed limit are not published. "
            "Null on rows without displacement."),
 )
 # Columns read from the composition's extensions table.
 SOURCE_COLUMNS = (
     "trajectory_id", "start_time_utc", "end_time_utc", "elapsed_seconds", "source_image_id", "target_image_id",
     "x0_m", "y0_m", "x1_m", "y1_m", "dx_m", "dy_m", "speed_m_per_day", "selected_matches", "support_radius_m",
-    "maximum_residual_m", "exceeds_configured_speed", "local_neighbour_review", "accepted",
+    "maximum_residual_m", "local_neighbour_review", "accepted",
 )
 
 FORMAT = "NetCDF-4 (HDF5), CF-1.8 trajectory featureType, contiguous ragged array"
@@ -215,12 +213,10 @@ def _floats(column, dtype=np.float64) -> np.ndarray:
 
 
 def _flags(table) -> np.ndarray:
-    for name in ("exceeds_configured_speed", "local_neighbour_review"):
-        if table[name].null_count:
-            raise ValueError(f"nulls in source column {name}")
-    exceeds = _array(table["exceeds_configured_speed"]).to_numpy(zero_copy_only=False).astype(bool)
+    if table["local_neighbour_review"].null_count:
+        raise ValueError("nulls in source column local_neighbour_review")
     local = _array(table["local_neighbour_review"]).to_numpy(zero_copy_only=False).astype(bool)
-    return (exceeds.astype(np.uint8) << FLAG_BITS["EXCEEDS_CONFIGURED_SPEED"]) | (local.astype(np.uint8) << FLAG_BITS["LOCAL_NEIGHBOUR_REVIEW"])
+    return local.astype(np.uint8) << FLAG_BITS["LOCAL_NEIGHBOUR_REVIEW"]
 
 
 # --------------------------------------------------------------------------------------------- source
@@ -241,8 +237,9 @@ def inspect_source(directory: Path, verify_checksum: bool = False) -> Source:
     if not extensions.is_file() or not manifest_path.is_file():
         raise FileNotFoundError(f"Need {EXTENSIONS_FILE} and {COMPOSITION_MANIFEST} in {directory}")
     manifest = json.loads(manifest_path.read_text())
-    if manifest.get("trajectory_extension_schema_version") != 1:
-        raise ValueError("unsupported trajectory extension schema version")
+    if manifest.get("trajectory_extension_schema_version") != 2:
+        raise ValueError("unsupported trajectory extension schema version (compositions made before the single speed "
+                         "limit, schema 1, must be recomposed)")
     parquet = pq.ParquetFile(extensions)
     missing = set(SOURCE_COLUMNS) - set(parquet.schema_arrow.names)
     if missing:
@@ -678,7 +675,7 @@ def write_netcdf(path: Path, index: Index, spill: Spill, period: str, release_id
         ds.window_start = _utc_text(_ms_to_datetime(index.window[0])) if index.window[0] is not None else "none"
         ds.window_end = _utc_text(_ms_to_datetime(index.window[1])) if index.window[1] is not None else "none"
         ds.carried_in_observations = np.int64(int(index.carried.sum()))
-        ds.qc_policy = ("displacements above the hard speed limit are not published; displacements flagged for review are published "
+        ds.qc_policy = ("displacements above the speed limit are not published; displacements flagged for review are published "
                         "with quality_flags: " + "; ".join(f"{k}: {v}" for k, v in qc.items()))
         ds.history = f"{datetime.now(timezone.utc):%Y-%m-%d}: written by limosat.publish from the primary composition, release {release_id}"
         ds.comment = ("Contiguous ragged array (CF 9.3.3): trajectory i is obs[offset_i : offset_i + rowsize_i] with offset = "
@@ -706,10 +703,8 @@ def _qc_summary(manifest: dict[str, Any]) -> dict[str, Any]:
     """Human-readable QC parameters of the composition, for the file's qc_policy attribute."""
     config = manifest.get("qc") or {}
     out = {}
-    if "configured_speed_m_per_day" in config:
-        out["configured speed"] = f"{config['configured_speed_m_per_day'] / 1000:g} km/day"
-    if "hard_speed_m_per_day" in config:
-        out["hard speed limit"] = f"{config['hard_speed_m_per_day'] / 1000:g} km/day"
+    if "maximum_speed_m_per_day" in config:
+        out["speed limit"] = f"{config['maximum_speed_m_per_day'] / 1000:g} km/day"
     if "neighbour_search_radius_m" in config:
         out["neighbour radius"] = f"{config['neighbour_search_radius_m'] / 1000:g} km"
     return out
@@ -868,7 +863,7 @@ def validate(source_dir: Path, output_dir: Path, sample_modulus: int = 50, batch
         within[offset[:-1]] = False
         if np.any(np.diff(time)[within[1:]] <= 0):
             raise ValueError(f"{output.name}: times do not increase along a trajectory")
-        if list(d["quality_flags"].flag_masks) != [1 << b for b in FLAG_BITS.values()] or d["quality_flags"].flag_meanings.split() != list(FLAG_BITS):
+        if [int(m) for m in np.atleast_1d(d["quality_flags"].flag_masks)] != [1 << b for b in FLAG_BITS.values()] or d["quality_flags"].flag_meanings.split() != list(FLAG_BITS):
             raise ValueError(f"{output.name}: flag masks or meanings differ from the schema")
         d.set_auto_chartostring(False)
         chars = np.ascontiguousarray(d["scene_name"][:])
