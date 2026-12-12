@@ -172,7 +172,7 @@ def compose_primary(
         "trajectory_extension_schema_version": TRAJECTORY_EXTENSION_SCHEMA_VERSION,
         "qc_protocol_id": QC_PROTOCOL_ID,
         "target_pixel_validity": f"same_pass_raster_bounds_and_band2_lt{config.matcher.scene_mask_invalid_from}",
-        # Gaps are implied by primary pairs, not stored (see iter_global_trajectory_batches).
+        # Gaps are implied by primary pairs, not stored (see trajectory.compose_batches).
         "gap_rows": "derived",
         "run_id": config.run_id,
         "config_sha256": config.sha256,

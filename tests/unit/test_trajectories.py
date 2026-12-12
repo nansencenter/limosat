@@ -9,9 +9,8 @@ from limosat import (
     FieldEdge,
     ImageRecord,
     TrajectoryConfig,
-    iter_global_trajectory_batches,
 )
-from continuations import _supported_continuations
+from continuations import _supported_continuations, compose_in_memory
 
 
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)
@@ -71,7 +70,7 @@ def build_trajectories(edges, images, field_config, trajectory_config, **options
     """Every composed trajectory point, in image order."""
     return tuple(
         point
-        for batch in iter_global_trajectory_batches(
+        for batch in compose_in_memory(
             edges, images, field_config, trajectory_config, **options
         )
         for point in batch.points

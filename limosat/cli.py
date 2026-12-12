@@ -48,6 +48,15 @@ def build_parser() -> argparse.ArgumentParser:
     stitch.add_argument("output_directory", type=Path, help="directory for the pass images")
     stitch.add_argument("pass_catalogue", type=Path, help="GeoJSON pass catalogue to write")
     stitch.add_argument("--workers", type=int, default=1)
+    mosaics = commands.add_parser(
+        "mosaic-passes",
+        help="write one virtual mosaic manifest per acquisition pass of physical frame products, and a pass catalogue",
+    )
+    mosaics.add_argument("config", type=Path, help="run configuration (analysis CRS, matcher pixel size)")
+    mosaics.add_argument("manifest_directory", type=Path)
+    mosaics.add_argument("pass_catalogue", type=Path, help="GeoJSON pass catalogue to write")
+    mosaics.add_argument("products", type=Path, nargs="+",
+                         help="physical products (.tif), directories searched recursively, or .txt lists of paths")
     status = commands.add_parser("status", help="show durable local run state")
     status.add_argument("config", type=Path)
     plan = commands.add_parser(
@@ -75,6 +84,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         result = stitch_catalogue(config, arguments.frame_catalogue, arguments.output_directory,
                                   arguments.pass_catalogue, arguments.workers)
+    elif arguments.command == "mosaic-passes":
+        from .passes import mosaic_catalogue
+
+        products = []
+        for item in arguments.products:
+            if item.is_dir():
+                products += sorted(p for p in item.rglob("*.tif") if p.with_suffix(".json").is_file())
+            elif item.suffix == ".txt":
+                products += [Path(line) for line in item.read_text().split()]
+            else:
+                products.append(item)
+        result = mosaic_catalogue(config, products, arguments.manifest_directory, arguments.pass_catalogue)
     elif arguments.command == "status":
         result = RunStore(config, read_only=True).status()
         result["pair_products"] = PairProductStore(config).count()

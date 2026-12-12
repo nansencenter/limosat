@@ -8,7 +8,6 @@ from limosat.catalog import ImagePair
 
 from limosat import (
     DisplacementField,
-    FieldConfig,
     ImageCatalogue,
     ImageRecord,
     MatcherConfig,
@@ -71,32 +70,10 @@ def test_unavailable_field_support_is_explicitly_nan():
     assert not field.available.any()
 
 
-def test_matcher_defaults_retain_selected_scientific_values():
-    config = MatcherConfig()
-    assert config.pixel_size_m == 80.0
-    assert config.maximum_speed_m_per_day == 43_200.0
-    assert config.tile_size_px == 512
-    assert config.tile_batch_size == 4
-    assert config.prefix_cuda_graph is True
-    assert config.cuda_graph_warmup_batches == 3
+def test_invalid_settings_are_refused():
+    # Default values are pinned by test_production_fingerprint (matching) and the planning tests.
     with pytest.raises(ValueError, match="tile_batch_size"):
         MatcherConfig(tile_batch_size=0)
-
-
-def test_global_planning_defaults_are_explicit():
-    routing = RoutingConfig()
-    field = FieldConfig()
-    assert field.grid_spacing_m == 4_000.0
-    assert field.maximum_triangle_edge_m == 6_400.0
-    assert (field.fallback_neighbour_count, field.fallback_minimum_agreeing_matches,
-            field.fallback_agreement_distance_m) == (24, 10, 500.0)
-    assert routing.planning_grid_spacing_m == 4_000.0
-    assert routing.candidate_minimum_elapsed_hours == 1.0
-    assert routing.candidate_maximum_elapsed_hours == 96.0
-    assert routing.candidate_minimum_overlap_fraction == 0.05
-    assert routing.candidate_minimum_overlap_area_m2 == 1_024_000_000.0
-    assert routing.phase_correlation_minimum_response == 0.05
-    assert routing.next_observation_minimum_cells == 25
     with pytest.raises(ValueError, match="planning_grid_spacing_m"):
         RoutingConfig(planning_grid_spacing_m=0)
     with pytest.raises(ValueError, match="pair_workers"):
@@ -164,25 +141,3 @@ def test_catalogue_accepts_production_stac_properties(tmp_path):
     assert record.image_id == name
     assert record.platform == "S1B"
     assert record.absolute_orbit == 20_959
-
-
-def test_configurations_of_removed_options_load_when_they_describe_the_kept_method(tmp_path):
-    import json
-    from limosat.config import load_config
-    values = {
-        "run_id": "run", "catalogue": "c", "database": "d", "output_directory": "o",
-        "retain_pair_matches": True,
-        "matcher": {"tile_grid_offsets": [[0.0, 0.0]], "tile_sampling": "per_tile", "tile_contrast": "scene"},
-        "field": {"refield": True, "strong_match_score": 0.0, "shear_point_estimates": True,
-                  "gap_fill_point_neighbour_count": 16, "gap_fill_rigid_edge_m": 10_000.0},
-        "routing": {"mode": "sequential_local", "coarse_matching": True, "coarse_window_stride": 1},
-    }
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps(values))
-    config = load_config(path)
-    assert config.field.point_neighbour_count == 16
-    assert config.field.rigid_bridge_edge_m == 10_000.0
-    values["matcher"]["tile_grid_offsets"] = [[0.0, 0.0], [0.5, 0.5]]
-    path.write_text(json.dumps(values))
-    with pytest.raises(ValueError, match="removed method"):
-        load_config(path)

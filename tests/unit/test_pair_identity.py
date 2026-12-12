@@ -38,7 +38,8 @@ MATCHING_MODULES = (
     "routing.py", "surface.py", "tile_gates.py",
 )
 # 60a6e4f1: unused helpers removed from imagery.py (products unchanged).
-MATCHING_MODULES_SHA256 = "60a6e4f16ce636bc7f7991ec00b98a87a4773831103d20682e14fedbd4e3f10d"
+# fbbfd3b9: imagery.py dispatches pass mosaics (*.mosaic.json) to limosat/mosaic.py; stored images unchanged.
+MATCHING_MODULES_SHA256 = "fbbfd3b9fddcc29ed1fea0601bdb76a8d131797108c6e9f3c6aff65861a99073"
 
 
 def test_every_configuration_setting_is_classified_for_pair_identity():

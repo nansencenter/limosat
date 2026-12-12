@@ -24,7 +24,7 @@ from limosat import (
 )
 from limosat.compose import compose_primary
 from limosat.imagery import TargetPixelValidity
-from limosat.trajectory import iter_global_trajectory_batches
+from continuations import compose_in_memory
 
 
 START = datetime(2020, 1, 1, tzinfo=timezone.utc)
@@ -146,7 +146,7 @@ def test_invalid_preferred_endpoint_does_not_hide_valid_pair():
     ]
 
     def extensions(validity):
-        batches = iter_global_trajectory_batches(
+        batches = compose_in_memory(
             [FieldEdge(valid_field), FieldEdge(preferred_field)], images, _field_config(),
             TrajectoryConfig(), target_validity_factory=lambda image: validity,
         )
@@ -169,7 +169,7 @@ def test_trajectory_batches_expose_direct_extensions_without_a_second_scan():
     ]
 
     batches = tuple(
-        iter_global_trajectory_batches(
+        compose_in_memory(
             [FieldEdge(_field())], images, _field_config(), TrajectoryConfig()
         )
     )

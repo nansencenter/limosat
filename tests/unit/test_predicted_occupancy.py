@@ -1,12 +1,8 @@
-import json
 from datetime import timedelta
 from pathlib import Path
 
-import pytest
-
 from limosat import FieldEdge, ImageRecord, TrajectoryConfig
-from limosat.config import load_config
-from limosat.trajectory import iter_global_trajectory_batches
+from continuations import compose_in_memory
 from test_trajectories import START, _field, _settings
 
 
@@ -17,7 +13,7 @@ def _images(b_hours, c_hours):
 
 
 def _created(edges, images, **settings):
-    batches = list(iter_global_trajectory_batches(
+    batches = list(compose_in_memory(
         edges, images, _settings(), TrajectoryConfig(new_point_exclusion_radius_m=500.0, **settings)))
     return [sum(p.state == "created" for p in batch.points) for batch in batches]
 
@@ -50,7 +46,7 @@ def test_trajectories_no_pair_will_continue_do_not_block_seeds():
 
 
 def _rows(images, edges, **settings):
-    batches = list(iter_global_trajectory_batches(
+    batches = list(compose_in_memory(
         edges, images, _settings(), TrajectoryConfig(new_point_exclusion_radius_m=500.0, **settings)))
     points = [p for batch in batches for p in batch.points]
     extensions = [e for batch in batches for e in batch.extensions]
@@ -84,20 +80,3 @@ def test_observation_under_an_hour_later_replaces_the_latest_one():
     points, extensions = _rows(images, edges)
     assert [p.image_id for p in points if p.state == "observed"] == ["c"] * 4
     assert {(e.source_image_id, e.target_image_id) for e in extensions} == {("a", "c")}
-
-
-def _config(tmp_path, trajectories):
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps({"run_id": "r", "catalogue": "c.json", "database": "d.sqlite",
-                                "output_directory": "out", "trajectories": trajectories}))
-    return load_config(path)
-
-
-def test_configurations_with_removed_trajectory_methods_are_refused(tmp_path):
-    assert _config(tmp_path, {"merge_radius_m": None, "merge_maximum_younger_age_hours": None,
-                              "seed_live_window_hours": None, "seed_lookahead": True}).trajectories == TrajectoryConfig()
-    assert _config(tmp_path, {"continue_from_latest_only": True}).trajectories == TrajectoryConfig()
-    for removed in ({"merge_radius_m": 250.0}, {"seed_live_window_hours": 6.0}, {"seed_lookahead": False},
-                    {"continue_from_latest_only": False}):
-        with pytest.raises(ValueError, match="removed method"):
-            _config(tmp_path, removed)

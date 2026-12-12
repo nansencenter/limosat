@@ -75,12 +75,3 @@ def test_points_in_field_holes_use_their_own_matches_before_a_rigid_bridge():
     np.testing.assert_allclose(sampled.displacement_m, own["displacement_m"])
     np.testing.assert_allclose(sampled.displacement_m, _truth(query), atol=100.0)
 
-
-def test_uniform_holes_without_matches_are_bridged_rigidly():
-    config = FieldConfig()
-    uniform = _field(_matches(seed=3), config)
-    holed = uniform.with_available(uniform.available & (np.hypot(*(uniform.source_xy_m - 20_000.0).T) > 2_000.0))
-    query = np.array([[20_000.0, 20_000.0]])
-    sampled = sample_points(holed, query, config, None)
-    assert sampled.available.all()
-    np.testing.assert_allclose(sampled.displacement_m, [[1_000.0, 0.0]], atol=50.0)

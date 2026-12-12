@@ -228,6 +228,5 @@ prepare a new run against the same shared pair store to reuse its compatible pai
 products. For a restart under a changed configuration choose a new `run_id` and
 database/output path; reusing a `run_id` with a different resolved configuration is
 rejected. With a shared pair store, the new run reuses every pair whose matching
-fingerprint is unchanged. Configuration files written by earlier versions still load when their removed
-settings describe the kept method (`config.py` `_REMOVED_SETTINGS`); settings that
-select a removed method are refused.
+fingerprint is unchanged. A configuration naming a setting the code does not have is
+refused.

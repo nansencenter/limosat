@@ -17,7 +17,7 @@ from limosat import (
     TrajectoryConfig,
 )
 from limosat.efficientloftr import speed_limit_mask
-from limosat.field import _weighted_mean, estimate_queries
+from limosat.field import estimate_queries
 from limosat.imagery import _interpolate_grid, north_up_patch, projected_coordinates
 from limosat.pairs import PairProcessor
 from limosat.routing import CoarseTranslation
@@ -268,16 +268,6 @@ def test_field_estimation_breaks_neighbour_boundary_ties_canonically():
 
     for key in expected:
         np.testing.assert_array_equal(candidate[key], expected[key])
-
-
-def test_specialized_weighted_mean_matches_numpy_average():
-    vectors = np.asarray([[1.0, 2.0], [4.0, 8.0]])
-    weights = np.asarray([3.0, 1.0])
-
-    np.testing.assert_array_equal(
-        _weighted_mean(vectors, weights),
-        np.average(vectors, axis=0, weights=weights),
-    )
 
 
 def test_small_synthetic_sequence_flows_from_tiles_to_trajectories(tmp_path):
