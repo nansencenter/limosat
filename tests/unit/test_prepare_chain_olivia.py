@@ -89,3 +89,23 @@ def test_prepared_configuration_is_the_chosen_method(tmp_path):
     (tmp_path / "no-edge").mkdir()
     plain = load_config(production_config_file(tmp_path / "no-edge", "--edge-drift-m-per-day", "0"))
     assert plain.routing.next_observation_edge_drift_m_per_day is None
+
+
+def test_physical_products_in_the_window_are_listed(tmp_path):
+    root = tmp_path / "products"
+    names = ("S1A_EW_GRDM_1SDH_20200331T235959_20200401T000059_032000_03B000_AAAA",   # before
+             "S1A_EW_GRDM_1SDH_20200401T000000_20200401T000100_032000_03B000_BBBB",   # first second
+             "S1B_EW_GRDM_1SDH_20200407T235959_20200408T000059_021000_028000_CCCC",   # last second
+             "S1B_EW_GRDM_1SDH_20200408T000000_20200408T000100_021000_028000_DDDD")   # after
+    for name in names:
+        product = root / name[17:21] / name[21:23] / f"{name}.tif"
+        product.parent.mkdir(parents=True, exist_ok=True)
+        product.write_bytes(b"tif")
+        product.with_suffix(".json").write_text("{}")
+    destination = tmp_path / "run" / "control" / "products.txt"
+    summary = PREPARE.prepare_products(root, destination, START, STOP)
+    assert summary["catalogue_images"] == 2
+    assert [Path(p).stem for p in destination.read_text().split()] == list(names[1:3])
+    (root / "2020" / "04" / f"{names[1]}.json").unlink()
+    with pytest.raises(FileNotFoundError, match="sidecar"):
+        PREPARE.prepare_products(root, destination, START, STOP)

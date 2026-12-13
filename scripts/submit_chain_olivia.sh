@@ -8,7 +8,8 @@
 # A GPU stage for N pairs gets ceil(N / PAIRS_PER_GPU_TASK) one-GPU tasks (at most MAXIMUM_GPU_TASKS) and a time
 # limit of twice the expected run time at PAIRS_PER_GPU_HOUR, at least 30 minutes: short requests backfill sooner.
 # RUN_ROOT must hold control/config.json and control/frames.json (stitched passes, the default; the chain
-# starts with the stitch stage) or control/catalogue.json (--frames) from prepare_chain_olivia.py.
+# starts with the stitch stage), control/products.txt (--physical-products; the stitch stage writes pass mosaics)
+# or control/catalogue.json (--frames) from prepare_chain_olivia.py.
 set -euo pipefail
 
 stage=""
@@ -42,10 +43,14 @@ else
   catalogue="$run_root/control/catalogue.json"
   # Stitched passes (the default): the frozen input is the frame catalogue; the stitch stage writes
   # control/catalogue.json from it before prepare.
-  if [[ -e "$run_root/control/frames.json" ]]; then
-    catalogue="$run_root/control/frames.json"
-    [[ "$start_at" != prepare || -e "$run_root/control/catalogue.json" ]] || start_at=stitch
-  fi
+  # Physical products (prepare_chain_olivia.py --physical-products): the frozen input is the product list; the same
+  # stage writes one pass mosaic per acquisition pass (limosat mosaic-passes) and the pass catalogue.
+  for frozen in frames.json products.txt; do
+    if [[ -e "$run_root/control/$frozen" ]]; then
+      catalogue="$run_root/control/$frozen"
+      [[ "$start_at" != prepare || -e "$run_root/control/catalogue.json" ]] || start_at=stitch
+    fi
+  done
   official_repository="${ELOFTR_REPO:-$project_root/EfficientLoFTR}"
   checkpoint="${CHECKPOINT:-$project_root/checkpoints/efficientloftr/eloftr_outdoor.ckpt}"
   container="${CONTAINER:-/cluster/work/support/container/pytorch_nvidia_25.06_arm64.sif}"

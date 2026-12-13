@@ -130,6 +130,29 @@ def prepare_catalogue(source_catalogue, scene_root, destination, start_utc, stop
     }
 
 
+def prepare_products(products_root, destination, start_utc, stop_utc, expected_images=None):
+    """List the physical frame products (limosat/physical.py) whose sensing starts in the window, one path per line;
+    the chain's first stage turns them into pass mosaics (limosat mosaic-passes)."""
+    selected = []
+    month = datetime(start_utc.year, start_utc.month, 1, tzinfo=timezone.utc)
+    while month < stop_utc:
+        for path in sorted((Path(products_root) / ("%04d" % month.year) / ("%02d" % month.month)).glob("S1*.tif")):
+            start = datetime.strptime(path.name[17:32], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+            if start_utc <= start < stop_utc:
+                if not path.with_suffix(".json").is_file():
+                    raise FileNotFoundError("product without its metadata sidecar: %s" % path)
+                selected.append(str(path))
+        month = (month + timedelta(days=32)).replace(day=1)
+    if not selected:
+        raise ValueError("no physical products in the window under %s" % products_root)
+    if expected_images is not None and len(selected) != expected_images:
+        raise ValueError("expected %d products, found %d" % (expected_images, len(selected)))
+    path = Path(destination)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(selected) + "\n", encoding="utf-8")
+    return {"catalogue_images": len(selected), "products_sha256": file_sha256(path)}
+
+
 def sic_filename(day):
     return "ice_conc_nh_polstere-100_multi_%s1200.nc" % day
 
@@ -281,6 +304,9 @@ def parser():
         help="shared primary pair-product store (keyed by matching fingerprint); "
         "archived to NIRD with scripts/sync_pair_store_nird.sh",
     )
+    result.add_argument("--physical-products", type=Path,
+                        help="physical frame products (<root>/YYYY/MM/*.tif) instead of the preprocessed scenes: the "
+                        "chain starts by writing one virtual mosaic per acquisition pass (limosat mosaic-passes)")
     result.add_argument("--frames", action="store_true",
                         help="match the catalogue's frames as they are instead of stitched acquisition passes")
     result.add_argument("--no-pair-store", action="store_true",
@@ -293,8 +319,12 @@ def main(argv=None):
     run_root = arguments.run_root
     if (run_root / "control" / "config.json").exists():
         raise SystemExit("run already prepared: %s" % (run_root / "control" / "config.json"))
+    if arguments.physical_products and arguments.frames:
+        raise SystemExit("--physical-products always matches pass mosaics; drop --frames")
+    images = ((arguments.physical_products,) if arguments.physical_products
+              else (arguments.source_catalogue, arguments.scene_root))
     for required in (
-        arguments.source_catalogue, arguments.scene_root, arguments.official_repository,
+        *images, arguments.official_repository,
         arguments.checkpoint, arguments.land_raster, arguments.asi_root,
     ):
         if not required.exists():
@@ -308,14 +338,21 @@ def main(argv=None):
     )
     # Frames are stitched into acquisition passes by the chain's first stage (limosat
     # stitch-passes), which writes the pass catalogue the run uses; --frames runs on frames.
+    # Physical products become pass mosaics in the same stage (limosat mosaic-passes).
     catalogue = run_root / "control" / "catalogue.json"
-    frames = catalogue if arguments.frames else run_root / "control" / "frames.json"
-    catalogue_summary = prepare_catalogue(
-        arguments.source_catalogue, arguments.scene_root, frames,
-        arguments.start, arguments.stop,
-        expected_source_sha256=arguments.expected_source_sha256,
-        expected_images=arguments.expected_images,
-    )
+    if arguments.physical_products:
+        catalogue_summary = prepare_products(
+            arguments.physical_products, run_root / "control" / "products.txt",
+            arguments.start, arguments.stop, expected_images=arguments.expected_images,
+        )
+    else:
+        frames = catalogue if arguments.frames else run_root / "control" / "frames.json"
+        catalogue_summary = prepare_catalogue(
+            arguments.source_catalogue, arguments.scene_root, frames,
+            arguments.start, arguments.stop,
+            expected_source_sha256=arguments.expected_source_sha256,
+            expected_images=arguments.expected_images,
+        )
     config_path = run_root / "control" / "config.json"
     write_json_atomic(config_path, run_config(arguments, catalogue, run_root))
     report = {
@@ -325,11 +362,12 @@ def main(argv=None):
         "window_utc": [arguments.start.isoformat(), arguments.stop.isoformat()],
         "config": str(config_path),
         "config_sha256": file_sha256(config_path),
-        "image_unit": "frames" if arguments.frames else "stitched passes",
+        "image_unit": ("physical-product pass mosaics" if arguments.physical_products
+                       else "frames" if arguments.frames else "stitched passes"),
         "sic_checksums": sic_checksums,
         "asi_coverage": asi_coverage(arguments.asi_root, arguments.asi_grid, arguments.start, arguments.stop),
         "data_binds": sorted({
-            str(arguments.scene_root), str(arguments.sic_root),
+            str(arguments.physical_products or arguments.scene_root), str(arguments.sic_root),
             str(arguments.asi_root), str(arguments.land_raster.parent),
             *([str(arguments.asi_fallback_root)] if arguments.asi_fallback_root else []),
         }),

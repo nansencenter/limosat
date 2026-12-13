@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #SBATCH --nodes=1
 # One stage of the chained Parquet run on Olivia; each stage submits the next:
-#   stitch (CPU: frames -> acquisition passes; skipped with prepare_chain_olivia.py --frames) ->
+#   stitch (CPU: frames -> acquisition passes, or physical products -> pass mosaics; skipped with --frames) ->
 #   prepare (CPU: plan, catalogue, scene checksums) -> primary-pairs (GPU array) -> primary-compose (CPU)
 # Each GPU task runs LIMOSAT_PROCESSES_PER_GPU matcher processes: pair work is mostly CPU-side tile sampling and
 # field fitting, so one process keeps an H200 only ~15 % busy. Olivia GPUs are in Exclusive_Process mode, so the
@@ -98,9 +98,15 @@ echo "method_revision=$LIMOSAT_EXPECTED_REVISION official_revision=$LIMOSAT_OFFI
 case "$LIMOSAT_STAGE" in
   stitch)
     # Join each acquisition pass's frames into one image under the run (work/passes) and write the
-    # pass catalogue the configuration names (control/catalogue.json).
-    run_json "$control/stitch-stage.json" limosat stitch-passes "$LIMOSAT_CONFIG" "$LIMOSAT_CATALOGUE" \
-      "$LIMOSAT_RUN_ROOT/work/passes" "$control/catalogue.json" --workers "${SLURM_CPUS_PER_TASK:-1}"
+    # pass catalogue the configuration names (control/catalogue.json). Physical products (a .txt list) become
+    # virtual pass mosaics instead: small manifests, rendered at read time.
+    if [[ "$LIMOSAT_CATALOGUE" == *.txt ]]; then
+      run_json "$control/stitch-stage.json" limosat mosaic-passes "$LIMOSAT_CONFIG" "$LIMOSAT_RUN_ROOT/work/passes" \
+        "$control/catalogue.json" "$LIMOSAT_CATALOGUE"
+    else
+      run_json "$control/stitch-stage.json" limosat stitch-passes "$LIMOSAT_CONFIG" "$LIMOSAT_CATALOGUE" \
+        "$LIMOSAT_RUN_ROOT/work/passes" "$control/catalogue.json" --workers "${SLURM_CPUS_PER_TASK:-1}"
+    fi
     submit prepare ""
     ;;
   prepare)
