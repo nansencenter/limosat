@@ -98,11 +98,11 @@ echo "method_revision=$LIMOSAT_EXPECTED_REVISION official_revision=$LIMOSAT_OFFI
 case "$LIMOSAT_STAGE" in
   stitch)
     # Join each acquisition pass's frames into one image under the run (work/passes) and write the
-    # pass catalogue the configuration names (control/catalogue.json). Physical products (a .txt list) become
-    # virtual pass mosaics instead: small manifests, rendered at read time.
+    # pass catalogue the configuration names (control/catalogue.json). Physical products (a .txt list) become pass
+    # mosaics, rendered once here into pass images: rendering in every pair process was 7x slower (Jan 2018 week).
     if [[ "$LIMOSAT_CATALOGUE" == *.txt ]]; then
       run_json "$control/stitch-stage.json" limosat mosaic-passes "$LIMOSAT_CONFIG" "$LIMOSAT_RUN_ROOT/work/passes" \
-        "$control/catalogue.json" "$LIMOSAT_CATALOGUE"
+        "$control/catalogue.json" "$LIMOSAT_CATALOGUE" --render-workers "${SLURM_CPUS_PER_TASK:-1}"
     else
       run_json "$control/stitch-stage.json" limosat stitch-passes "$LIMOSAT_CONFIG" "$LIMOSAT_CATALOGUE" \
         "$LIMOSAT_RUN_ROOT/work/passes" "$control/catalogue.json" --workers "${SLURM_CPUS_PER_TASK:-1}"

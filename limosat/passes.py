@@ -24,7 +24,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from shapely.geometry import mapping
+from shapely.geometry import box, mapping, shape
 from shapely.ops import unary_union
 
 from .catalog import ImageRecord, load_catalogue
@@ -177,14 +177,64 @@ def product_records(product_paths: list[str | Path]) -> list[ImageRecord]:
     return records
 
 
+def render_mosaic(manifest_path: str | Path, footprints: list, destination: str | Path) -> float:
+    """Write a pass mosaic as a stored pass image (the ``stitch_pass`` format: band 1 the fixmix image, band 2 0
+    valid / 255 invalid, analysis CRS, lattice-aligned). Only lattice blocks touching a frame footprint are rendered;
+    the values are those the matcher would render at read time. Returns the valid share."""
+    import rasterio
+    from rasterio.windows import Window
+
+    m = mosaic.load_manifest(str(manifest_path))
+    size = mosaic.BLOCK_PX * m.pixel_m
+    union = unary_union(footprints)
+    blocks = []
+    minx, miny, maxx, maxy = union.bounds
+    for bj in range(math.floor(-maxy / size), math.floor(-miny / size) + 1):
+        for bi in range(math.floor(minx / size), math.floor(maxx / size) + 1):
+            if union.intersects(box(bi * size, -(bj + 1) * size, (bi + 1) * size, -bj * size)):
+                blocks.append((bi, bj))
+    bi0, bj0 = min(b[0] for b in blocks), min(b[1] for b in blocks)
+    width = (max(b[0] for b in blocks) - bi0 + 1) * mosaic.BLOCK_PX
+    height = (max(b[1] for b in blocks) - bj0 + 1) * mosaic.BLOCK_PX
+    col0, row0 = bi0 * mosaic.BLOCK_PX, bj0 * mosaic.BLOCK_PX
+    transform = rasterio.transform.Affine(m.pixel_m, 0.0, (col0 + 0.5) * m.pixel_m, 0.0, -m.pixel_m,
+                                          -(row0 + 0.5) * m.pixel_m)
+    temporary = f"{destination}.tmp"
+    valid_pixels = 0
+    with rasterio.open(temporary, "w", driver="GTiff", width=width, height=height, count=2, dtype="uint8",
+                       crs=f"EPSG:{m.epsg}", transform=transform, tiled=True, blockxsize=512, blockysize=512,
+                       compress="deflate", BIGTIFF="IF_SAFER", nodata=None) as dataset:
+        for row in range(0, height, 4096):                   # band 2 starts invalid everywhere
+            rows = min(4096, height - row)
+            dataset.write(np.full((rows, width), 255, np.uint8), 2, window=Window(0, row, width, rows))
+        for bi, bj in blocks:
+            image, valid = mosaic._block(m, bi, bj)
+            window = Window((bi - bi0) * mosaic.BLOCK_PX, (bj - bj0) * mosaic.BLOCK_PX, mosaic.BLOCK_PX,
+                            mosaic.BLOCK_PX)
+            dataset.write(image, 1, window=window)
+            dataset.write(np.where(valid, 0, 255).astype(np.uint8), 2, window=window)
+            valid_pixels += int(valid.sum())
+    mosaic._BLOCKS.clear()
+    os.replace(temporary, destination)
+    return valid_pixels / float(width * height)
+
+
+def _render(arguments):
+    return render_mosaic(*arguments)
+
+
 def mosaic_catalogue(config, product_paths: list[str | Path], manifest_directory: str | Path,
-                     pass_catalogue: str | Path, recipe: dict | None = None) -> dict:
+                     pass_catalogue: str | Path, recipe: dict | None = None, render_workers: int = 0) -> dict:
     """One mosaic manifest per acquisition pass of physical products, and the pass catalogue (GeoJSON, analysis CRS).
 
     The manifest extent is the bounding box of the pass footprints on the global lattice of the matcher pixel size.
     Each frame is identified by the SHA256 of its metadata sidecar (``<product>.json``), which holds the raw input's
     SHA256 and every code and calibration version that made the product, so the manifest (whose SHA256 enters the
-    pair fingerprint) changes whenever a product does, without hashing the rasters."""
+    pair fingerprint) changes whenever a product does, without hashing the rasters.
+
+    ``render_workers`` > 0 also renders every mosaic once into a stored pass image beside its manifest and points the
+    catalogue at the images: matching then reads stored images (as with stitched passes) instead of rendering
+    blocks in every pair process."""
     import hashlib
 
     epsg, pixel_m = config.analysis_epsg, config.matcher.pixel_size_m
@@ -205,5 +255,11 @@ def mosaic_catalogue(config, product_paths: list[str | Path], manifest_directory
         mosaic.write_manifest(path, identifier, frames, recipe or {}, col0, row0, col1 - col0, row1 - row0,
                               pixel_m=pixel_m, epsg=epsg)
         features.append(_pass_feature(identifier, path, group, footprints))
+    if render_workers:
+        jobs = [(feature["properties"]["filepath"], [shape(f["footprint"]) for f in feature["properties"]["frames"]],
+                 feature["properties"]["filepath"].replace(mosaic.SUFFIX, ".tiff")) for feature in features]
+        with ProcessPoolExecutor(render_workers) as executor:
+            for feature, job, _share in zip(features, jobs, executor.map(_render, jobs)):
+                feature["properties"]["filepath"] = job[2]
     _write_pass_catalogue(features, epsg, pass_catalogue)
     return {"frames": len(records), "passes": len(features), "pass_catalogue": str(pass_catalogue)}

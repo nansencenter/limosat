@@ -179,3 +179,27 @@ def test_mosaic_passes_from_products(tmp_path):
     outside = _cached_target_validity(str(pass_b.path), 3413, 2)(np.array([[108_000.0, -515_000.0],
                                                                          [300_000.0, -515_000.0]]))
     assert list(outside) == [True, False]
+
+
+def test_rendered_pass_image_matches_read_time_rendering(tmp_path):
+    from types import SimpleNamespace
+
+    from limosat.catalog import load_catalogue
+    from limosat.imagery import north_up_patch
+    from limosat.passes import mosaic_catalogue
+
+    first = tmp_path / "S1B_EW_GRDM_1SDH_20180204T200538_20180204T200638_009478_0110C4_AAAA.tif"
+    second = tmp_path / "S1B_EW_GRDM_1SDH_20180204T200638_20180204T200738_009478_0110C4_BBBB.tif"
+    _product(first, 100_000.0, -500_000.0)
+    _product(second, 100_000.0, -500_000.0 - 190 * 80.0)
+    config = SimpleNamespace(analysis_epsg=3413, matcher=SimpleNamespace(pixel_size_m=80.0))
+    mosaic_catalogue(config, [first, second], tmp_path / "m", tmp_path / "virtual.json")
+    mosaic_catalogue(config, [first, second], tmp_path / "r", tmp_path / "rendered.json", render_workers=1)
+    virtual = load_catalogue(tmp_path / "virtual.json").records[0]
+    rendered = load_catalogue(tmp_path / "rendered.json").records[0]
+    assert rendered.path.suffix == ".tiff" and rendered.frame_times == virtual.frame_times
+    for centre in ((108_000.0, -515_000.0), (104_000.0, -503_000.0)):           # seam, frame corner
+        a, va = north_up_patch(virtual.path, centre, 96, 80.0)
+        b, vb = north_up_patch(rendered.path, centre, 96, 80.0)
+        assert np.array_equal(va, vb)
+        assert np.abs(a.astype(int) - b.astype(int))[va].max() <= 1
