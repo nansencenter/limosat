@@ -222,8 +222,14 @@ def _render_region(manifest: Manifest, col0: int, row0: int, width: int, height:
         fx0, fy0, fx1, fy1 = _frame_bounds(path, manifest.epsg)
         if fx1 < x0 or fx0 > x1 or fy1 < y0 or fy0 > y1:
             continue
+        # only the part of the region inside the frame's footprint bounds (+1 px) is resampled
+        a0 = max(col0, math.floor(fx0 / px - 0.5) - 1); a1 = min(col0 + width, math.ceil(fx1 / px - 0.5) + 2)
+        b0 = max(row0, math.floor(-fy1 / px - 0.5) - 1); b1 = min(row0 + height, math.ceil(-fy0 / px - 0.5) + 2)
+        if a1 <= a0 or b1 <= b0:
+            continue
+        sub = (slice(b0 - row0, b1 - row0), slice(a0 - col0, a1 - col0))
         transform = scene_transform(path, manifest.epsg)
-        sx, sy = _frame_pixels(transform, col0, row0, width, height, px)
+        sx, sy = _frame_pixels(transform, a0, b0, a1 - a0, b1 - b0, px)
         finite = np.isfinite(sx) & np.isfinite(sy)
         inside = finite & (sx >= 0) & (sx <= transform.width - 1) & (sy >= 0) & (sy <= transform.height - 1)
         if not inside.any():
@@ -236,13 +242,13 @@ def _render_region(manifest: Manifest, col0: int, row0: int, width: int, height:
         my = np.where(finite, sy - r0, -1).astype(np.float32)
         data = cv2.remap(frame.data[r0:r1, c0:c1], mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT,
                          borderValue=0).astype(bool) & inside
-        fill = data & ~valid
+        fill = data & ~valid[sub]
         if not fill.any():
             continue
         for target, source in ((hh, frame.hh), (hv, frame.hv)):
             sampled = cv2.remap(source[r0:r1, c0:c1], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            target[fill] = sampled[fill]
-        valid |= fill
+            np.copyto(target[sub], sampled, where=fill)
+        valid[sub] |= fill
     return hh, hv, valid
 
 
