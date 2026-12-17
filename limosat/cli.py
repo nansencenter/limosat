@@ -57,6 +57,8 @@ def build_parser() -> argparse.ArgumentParser:
     mosaics.add_argument("pass_catalogue", type=Path, help="GeoJSON pass catalogue to write")
     mosaics.add_argument("--render-workers", type=int, default=0,
                          help="also render each mosaic once into a stored pass image and catalogue the images")
+    mosaics.add_argument("--render-cache", type=Path,
+                         help="directory of rendered pass images shared between runs (reused when already there)")
     mosaics.add_argument("products", type=Path, nargs="+",
                          help="physical products (.tif), directories searched recursively, or .txt lists of paths")
     status = commands.add_parser("status", help="show durable local run state")
@@ -98,7 +100,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 products.append(item)
         result = mosaic_catalogue(config, products, arguments.manifest_directory, arguments.pass_catalogue,
-                                  render_workers=arguments.render_workers)
+                                  render_workers=arguments.render_workers, render_cache=arguments.render_cache)
     elif arguments.command == "status":
         result = RunStore(config, read_only=True).status()
         result["pair_products"] = PairProductStore(config).count()

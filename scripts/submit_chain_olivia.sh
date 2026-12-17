@@ -83,6 +83,8 @@ else
     printf 'export LIMOSAT_CONFIG=%q\n' "$config"
     printf 'export LIMOSAT_CONFIG_SHA256=%q\n' "$(sha256sum "$config" | awk '{print $1}')"
     printf 'export LIMOSAT_PAIR_STORE=%q\n' "$pair_store"
+    # Rendered pass images of physical products, shared between runs (mosaic-passes --render-cache).
+    printf 'export LIMOSAT_RENDER_CACHE=%q\n' "${RENDER_CACHE:-}"
     printf 'export LIMOSAT_CATALOGUE=%q\n' "$catalogue"
     printf 'export LIMOSAT_CATALOGUE_SHA256=%q\n' "$(sha256sum "$catalogue" | awk '{print $1}')"
     printf 'export LIMOSAT_DATA_BINDS=%q\n' "$data_binds"

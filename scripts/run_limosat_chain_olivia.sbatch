@@ -64,6 +64,7 @@ run_in_container() {
   IFS=: read -r -a data_binds <<< "$LIMOSAT_DATA_BINDS"
   for path in "${data_binds[@]}"; do options+=(--bind "$path:$path:ro"); done
   [[ -z "${LIMOSAT_PAIR_STORE:-}" ]] || options+=(--bind "$LIMOSAT_PAIR_STORE:$LIMOSAT_PAIR_STORE")
+  [[ -z "${LIMOSAT_RENDER_CACHE:-}" ]] || options+=(--bind "$LIMOSAT_RENDER_CACHE:$LIMOSAT_RENDER_CACHE")
   env -u APPTAINER_BIND -u APPTAINER_BINDPATH -u SINGULARITY_BIND -u SINGULARITY_BINDPATH \
     apptainer "${options[@]}" \
     --overlay "$LIMOSAT_OVERLAY:ro" \
@@ -99,10 +100,12 @@ case "$LIMOSAT_STAGE" in
   stitch)
     # Join each acquisition pass's frames into one image under the run (work/passes) and write the
     # pass catalogue the configuration names (control/catalogue.json). Physical products (a .txt list) become pass
-    # mosaics, rendered once here into pass images: rendering in every pair process was 7x slower (Jan 2018 week).
+    # mosaics, rendered once here into pass images (rendering in every pair process was 7x slower, Jan 2018 week),
+    # or taken from LIMOSAT_RENDER_CACHE when another run already rendered the same pass.
     if [[ "$LIMOSAT_CATALOGUE" == *.txt ]]; then
       run_json "$control/stitch-stage.json" limosat mosaic-passes "$LIMOSAT_CONFIG" "$LIMOSAT_RUN_ROOT/work/passes" \
-        "$control/catalogue.json" "$LIMOSAT_CATALOGUE" --render-workers "${SLURM_CPUS_PER_TASK:-1}"
+        "$control/catalogue.json" "$LIMOSAT_CATALOGUE" --render-workers "${SLURM_CPUS_PER_TASK:-1}" \
+        ${LIMOSAT_RENDER_CACHE:+--render-cache "$LIMOSAT_RENDER_CACHE"}
     else
       run_json "$control/stitch-stage.json" limosat stitch-passes "$LIMOSAT_CONFIG" "$LIMOSAT_CATALOGUE" \
         "$LIMOSAT_RUN_ROOT/work/passes" "$control/catalogue.json" --workers "${SLURM_CPUS_PER_TASK:-1}"
