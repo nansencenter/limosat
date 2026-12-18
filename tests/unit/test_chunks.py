@@ -8,7 +8,7 @@ import pytest
 
 from limosat import FieldEdge, ImageRecord, TrajectoryConfig
 from limosat.checkpoint import read_checkpoint, write_checkpoint
-from limosat.trajectory import iter_global_trajectory_batches
+from continuations import compose_in_memory
 from test_trajectories import START, _field, _settings
 
 HOLD = 96 * 3600.0
@@ -31,7 +31,7 @@ def _drain(composition, points, extensions):
 
 def one_pass(edges, images, radius=500.0):
     points, extensions = [], []
-    _drain(iter_global_trajectory_batches(edges, images, _settings(), TrajectoryConfig(radius),
+    _drain(compose_in_memory(edges, images, _settings(), TrajectoryConfig(radius),
                                           hold_seconds=HOLD), points, extensions)
     return points, extensions
 
@@ -45,7 +45,7 @@ def chunked(edges, images, boundaries_hours, tmp_path, radius=500.0):
         chunk = [edge for edge in edges
                  if (carried is None or times[edge.field.source_image_id] >= carried.until)
                  and (until is None or times[edge.field.source_image_id] < until)]
-        carried = _drain(iter_global_trajectory_batches(
+        carried = _drain(compose_in_memory(
             chunk, images, _settings(), TrajectoryConfig(radius), hold_seconds=HOLD, carried=carried, until=until),
             points, extensions)
         if carried is not None:
@@ -110,7 +110,7 @@ def test_a_carried_state_from_other_settings_is_refused(tmp_path):
     images = _images(("a", 0), ("b", 24))
     _p, _e, states = chunked(edges, images, [1], tmp_path)
     with pytest.raises(ValueError, match="holds rows"):
-        list(iter_global_trajectory_batches([], images, _settings(), TrajectoryConfig(500.0), hold_seconds=3600.0,
+        list(compose_in_memory([], images, _settings(), TrajectoryConfig(500.0), hold_seconds=3600.0,
                                             carried=states[0]))
 
 
@@ -160,7 +160,7 @@ def test_hold_longer_than_the_longest_pair_changes_nothing():
         longest = []
         for hold in (None, HOLD, 10 * HOLD):
             points, extensions = [], []
-            _drain(iter_global_trajectory_batches(edges, images, _settings(), TrajectoryConfig(700.0), hold_seconds=hold),
+            _drain(compose_in_memory(edges, images, _settings(), TrajectoryConfig(700.0), hold_seconds=hold),
                    points, extensions)
             longest.append((points, extensions))
         assert longest[0] == longest[1] == longest[2]

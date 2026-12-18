@@ -41,7 +41,7 @@ from .trajectory import (
 
 COMPOSITION_SCHEMA_VERSION = 1
 TRAJECTORY_POINT_SCHEMA_VERSION = 1
-TRAJECTORY_EXTENSION_SCHEMA_VERSION = 1
+TRAJECTORY_EXTENSION_SCHEMA_VERSION = 2
 
 
 def compose_primary(
@@ -49,7 +49,6 @@ def compose_primary(
     destination: str | Path,
     *,
     until: Sequence[datetime] = (),
-    qc_config: ExtensionQCConfig | None = None,
 ) -> dict:
     """Compose the primary trajectories of the catalogue in chunks, without modifying SQLite.
 
@@ -66,7 +65,7 @@ def compose_primary(
     for partial in (output / CHUNKS).glob(".*.partial"):
         shutil.rmtree(partial)          # left by a killed run: never used
     speed = config.matcher.maximum_speed_m_per_day
-    qc = qc_config or ExtensionQCConfig(configured_speed_m_per_day=speed, hard_speed_m_per_day=speed)
+    qc = ExtensionQCConfig(maximum_speed_m_per_day=speed)
     catalogue = load_catalogue(config.catalogue, config.analysis_epsg)
     images = catalogue.chronological()
     # Rows are held for the longest pair planning allows, whatever the chunk's own longest pair, so
@@ -144,7 +143,7 @@ def _resume(previous: tuple[Path, dict], fingerprint: dict, images) -> CarriedSt
     if different:
         raise ValueError(
             f"checkpoint {directory.name} was made with a different " + ", ".join(different)
-            + f"; compose from scratch in a new folder (or from an earlier chunk, after removing the later ones)")
+            + "; compose from scratch in a new folder (or from an earlier chunk, after removing the later ones)")
     return read_checkpoint(directory / CHECKPOINT, manifest["checkpoint"])
 
 
@@ -322,7 +321,7 @@ def _compose_chunk(config, output, images, products, qc, fingerprint, carried, u
         "trajectory_extension_schema_version": TRAJECTORY_EXTENSION_SCHEMA_VERSION,
         "qc_protocol_id": QC_PROTOCOL_ID,
         "target_pixel_validity": f"same_pass_raster_bounds_and_band2_lt{config.matcher.scene_mask_invalid_from}",
-        # Gaps are implied by primary pairs, not stored (see compose_batches).
+        # Gaps are implied by primary pairs, not stored (see trajectory.compose_batches).
         "gap_rows": "derived",
         "run_id": config.run_id,
         "config_sha256": config.sha256,
@@ -348,8 +347,7 @@ def _compose_chunk(config, output, images, products, qc, fingerprint, carried, u
         "pair_product_set_sha256": product_set.hexdigest(),
         "qc": asdict(qc),
         "qc_policy": {
-            "hard_speed": "reject",
-            "configured_speed": "review",
+            "speed": "reject",
             "nearest_neighbour": "review_only",
             "neighbour_scope": "exact image pair, leave one out",
         },
@@ -608,12 +606,11 @@ def _extension_row(value: ScoredExtension) -> dict:
         "local_median_dy_m": value.local_median_dy_m,
         "local_residual_m": value.local_residual_m,
         "local_robust_z": value.local_robust_z,
-        "exceeds_configured_speed": value.exceeds_configured_speed,
-        "hard_speed_reject": value.hard_speed_reject,
+        "speed_reject": value.speed_reject,
         "local_neighbour_review": value.local_neighbour_review,
         "qc_status": value.qc_status,
         "qc_reasons": value.qc_reasons,
-        "accepted": not value.hard_speed_reject,
+        "accepted": not value.speed_reject,
     }
 
 
@@ -676,8 +673,7 @@ def _extension_schema(
         ("local_median_dy_m", pa.float64()),
         ("local_residual_m", pa.float64()),
         ("local_robust_z", pa.float64()),
-        ("exceeds_configured_speed", pa.bool_()),
-        ("hard_speed_reject", pa.bool_()),
+        ("speed_reject", pa.bool_()),
         ("local_neighbour_review", pa.bool_()),
         ("qc_status", pa.string()),
         ("qc_reasons", pa.string()),

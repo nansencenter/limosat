@@ -12,15 +12,15 @@ from scipy.spatial import cKDTree
 from .trajectory import TrajectoryExtension
 
 
-QC_PROTOCOL_ID = "eloftr_basic_extension_qc_v1"
+QC_PROTOCOL_ID = "eloftr_basic_extension_qc_v2"
 
 
 @dataclass(frozen=True)
 class ExtensionQCConfig:
-    """Minimal ELoFTR extension QC with non-destructive local diagnostics."""
+    """Minimal ELoFTR extension QC: one speed limit (rejects) and non-destructive local
+    diagnostics (review flag only)."""
 
-    configured_speed_m_per_day: float
-    hard_speed_m_per_day: float = 60_000.0
+    maximum_speed_m_per_day: float
     neighbour_search_radius_m: float = 20_000.0
     minimum_neighbours: int = 8
     maximum_neighbours: int = 24
@@ -30,8 +30,7 @@ class ExtensionQCConfig:
 
     def __post_init__(self) -> None:
         numeric = {
-            "configured_speed_m_per_day": self.configured_speed_m_per_day,
-            "hard_speed_m_per_day": self.hard_speed_m_per_day,
+            "maximum_speed_m_per_day": self.maximum_speed_m_per_day,
             "neighbour_search_radius_m": self.neighbour_search_radius_m,
             "local_review_z": self.local_review_z,
             "local_review_floor_m": self.local_review_floor_m,
@@ -44,8 +43,6 @@ class ExtensionQCConfig:
         ]
         if invalid:
             raise ValueError(f"QC values must be finite and positive: {invalid}")
-        if self.hard_speed_m_per_day < self.configured_speed_m_per_day:
-            raise ValueError("hard speed must not be below the configured speed")
         if self.minimum_neighbours < 3:
             raise ValueError("minimum_neighbours must be at least three")
         if self.maximum_neighbours < self.minimum_neighbours:
@@ -68,8 +65,7 @@ class ScoredExtension:
     local_median_dy_m: float | None
     local_residual_m: float | None
     local_robust_z: float | None
-    exceeds_configured_speed: bool
-    hard_speed_reject: bool
+    speed_reject: bool
     local_neighbour_review: bool
     qc_status: str
     qc_reasons: str
@@ -109,17 +105,14 @@ def score_extensions(
             dx_m, dy_m = uv[local_index]
             distance_m = float(math.hypot(dx_m, dy_m))
             speed = distance_m / extension.elapsed_seconds * 86_400.0
-            exceeds_configured = speed > config.configured_speed_m_per_day
-            hard_reject = speed > config.hard_speed_m_per_day
+            speed_reject = speed > config.maximum_speed_m_per_day
             local_review = bool(local["review"][local_index])
             reasons = []
-            if hard_reject:
-                reasons.append("hard_speed")
-            elif exceeds_configured:
-                reasons.append("configured_speed")
+            if speed_reject:
+                reasons.append("speed")
             if local_review:
                 reasons.append("local_neighbour")
-            status = "reject" if hard_reject else "review" if reasons else "accept"
+            status = "reject" if speed_reject else "review" if reasons else "accept"
             values[index] = ScoredExtension(
                 extension=extension,
                 elapsed_seconds=extension.elapsed_seconds,
@@ -139,8 +132,7 @@ def score_extensions(
                 ),
                 local_residual_m=_optional_float(local["residual_m"][local_index]),
                 local_robust_z=_optional_float(local["robust_z"][local_index]),
-                exceeds_configured_speed=exceeds_configured,
-                hard_speed_reject=hard_reject,
+                speed_reject=speed_reject,
                 local_neighbour_review=local_review,
                 qc_status=status,
                 qc_reasons=",".join(reasons),

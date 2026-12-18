@@ -20,7 +20,7 @@ from .planning import (
     PlannedPair,
     build_candidate_plan,
 )
-from .trajectory import TrajectoryPoint, iter_global_trajectory_batches
+from .trajectory import TrajectoryPoint
 from .stages import RunStages
 from .store import RunStore
 
@@ -49,7 +49,6 @@ __all__ = [
     "TrajectoryConfig",
     "TrajectoryPoint",
     "build_candidate_plan",
-    "iter_global_trajectory_batches",
     "load_catalogue",
     "load_config",
 ]

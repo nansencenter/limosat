@@ -1,7 +1,6 @@
 """``limosat compose`` in chunks: the same tables as one pass, resume after a kill, refused checkpoints,
 and published files identical to those of one pass."""
 
-import json
 import shutil
 from datetime import datetime, timedelta, timezone
 

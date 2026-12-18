@@ -9,6 +9,9 @@ band 1 the grayscale image, band 2 the validity mask (0 valid, 255 invalid).
 The pass catalogue lists each pass with its first frame's start as the image time and, for
 every frame, its footprint and time, so each position keeps the time of the frame its pixels
 came from (``ImageRecord.time_at``). Frame seams no longer cut the matching tiles.
+
+``mosaic_catalogue`` does the same for physical frame products (limosat/physical.py) without writing pixels: each
+pass becomes a virtual mosaic manifest (limosat/mosaic.py) that the matcher renders on demand.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from shapely.geometry import mapping
 from shapely.ops import unary_union
 
 from .catalog import ImageRecord, load_catalogue
+from . import mosaic
 from .imagery import north_up_patch, projected_footprint
 
 BLOCK_PX = 1024
@@ -124,27 +128,82 @@ def stitch_catalogue(config, frame_catalogue: str | Path, output_directory: str 
     with ProcessPoolExecutor(max(1, workers)) as executor:
         for group, (_paths, destination, _options), (footprints, _share) in zip(
                 groups, jobs, executor.map(_stitch, jobs)):
-            identifier = pass_id(group)
-            features.append({
-                "type": "Feature",
-                "id": identifier,
-                "geometry": mapping(unary_union(footprints).buffer(0)),
-                "properties": {
-                    "image_id": identifier,
-                    "filepath": str(destination),
-                    "datetime": group[0].time_utc.isoformat(),
-                    "platform": group[0].platform,
-                    "absolute_orbit": group[0].absolute_orbit,
-                    "frames": [{"scene_id": record.image_id, "time_utc": record.time_utc.isoformat(),
-                                "footprint": mapping(footprint)}
-                               for record, footprint in zip(group, footprints)],
-                },
-            })
+            features.append(_pass_feature(pass_id(group), destination, group, footprints))
+    _write_pass_catalogue(features, config.analysis_epsg, pass_catalogue)
+    return {"frames": len(frames), "passes": len(features), "pass_catalogue": str(pass_catalogue)}
+
+
+def _write_pass_catalogue(features: list[dict], analysis_epsg: int, pass_catalogue: str | Path) -> None:
     features.sort(key=lambda feature: (feature["properties"]["datetime"], feature["id"]))
     document = {"type": "FeatureCollection",
-                "crs": {"type": "name", "properties": {"name": f"EPSG:{config.analysis_epsg}"}},
+                "crs": {"type": "name", "properties": {"name": f"EPSG:{analysis_epsg}"}},
                 "features": features}
     temporary = Path(f"{pass_catalogue}.tmp")
     temporary.write_text(json.dumps(document), encoding="utf-8")
     os.replace(temporary, pass_catalogue)
-    return {"frames": len(frames), "passes": len(features), "pass_catalogue": str(pass_catalogue)}
+
+
+def _pass_feature(identifier: str, path: str | Path, group: list[ImageRecord], footprints: list) -> dict:
+    return {
+        "type": "Feature",
+        "id": identifier,
+        "geometry": mapping(unary_union(footprints).buffer(0)),
+        "properties": {
+            "image_id": identifier,
+            "filepath": str(path),
+            "datetime": group[0].time_utc.isoformat(),
+            "platform": group[0].platform,
+            "absolute_orbit": group[0].absolute_orbit,
+            "frames": [{"scene_id": record.image_id, "time_utc": record.time_utc.isoformat(),
+                        "footprint": mapping(footprint)}
+                       for record, footprint in zip(group, footprints)],
+        },
+    }
+
+
+def product_records(product_paths: list[str | Path]) -> list[ImageRecord]:
+    """Frame records of physical products: id = scene name, time = sensing start (UTC)."""
+    from datetime import datetime, timezone
+
+    records = []
+    for path in product_paths:
+        name = Path(path).stem
+        match = _SCENE.match(name)
+        if match is None:
+            raise ValueError(f"not a Sentinel-1 product name: {path}")
+        start = datetime.strptime(match.group(3), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+        records.append(ImageRecord(name, Path(path), start, platform=match.group(1),
+                                   absolute_orbit=int(match.group(5))))
+    return records
+
+
+def mosaic_catalogue(config, product_paths: list[str | Path], manifest_directory: str | Path,
+                     pass_catalogue: str | Path, recipe: dict | None = None) -> dict:
+    """One mosaic manifest per acquisition pass of physical products, and the pass catalogue (GeoJSON, analysis CRS).
+
+    The manifest extent is the bounding box of the pass footprints on the global lattice of the matcher pixel size.
+    Each frame is identified by the SHA256 of its metadata sidecar (``<product>.json``), which holds the raw input's
+    SHA256 and every code and calibration version that made the product, so the manifest (whose SHA256 enters the
+    pair fingerprint) changes whenever a product does, without hashing the rasters."""
+    import hashlib
+
+    epsg, pixel_m = config.analysis_epsg, config.matcher.pixel_size_m
+    records = product_records(product_paths)
+    manifest_directory = Path(manifest_directory)
+    manifest_directory.mkdir(parents=True, exist_ok=True)
+    features = []
+    for group in pass_groups(records):
+        identifier = pass_id(group)
+        footprints = [projected_footprint(record.path, epsg) for record in group]
+        minx, miny, maxx, maxy = unary_union(footprints).bounds
+        col0, col1 = math.floor(minx / pixel_m), math.ceil(maxx / pixel_m)
+        row0, row1 = math.floor(-maxy / pixel_m), math.ceil(-miny / pixel_m)
+        frames = [{"path": str(record.path), "start": record.time_utc.isoformat(),
+                   "sidecar_sha256": hashlib.sha256(record.path.with_suffix(".json").read_bytes()).hexdigest()}
+                  for record in group]
+        path = manifest_directory / f"{identifier}{mosaic.SUFFIX}"
+        mosaic.write_manifest(path, identifier, frames, recipe or {}, col0, row0, col1 - col0, row1 - row0,
+                              pixel_m=pixel_m, epsg=epsg)
+        features.append(_pass_feature(identifier, path, group, footprints))
+    _write_pass_catalogue(features, epsg, pass_catalogue)
+    return {"frames": len(records), "passes": len(features), "pass_catalogue": str(pass_catalogue)}
