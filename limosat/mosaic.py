@@ -29,7 +29,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from scipy import ndimage as ndi
 
 from . import physical
 
@@ -177,36 +176,60 @@ def _frame_bounds(path: str, epsg: int) -> tuple[float, float, float, float]:
 
 # ---------------------------------------------------------------- rendering
 
-def _lattice_xy(col0: int, row0: int, size: int, pixel_m: float, step: int) -> tuple[np.ndarray, np.ndarray]:
-    """Coarse grid (every ``step`` px, endpoints included) of lattice pixel centres of a square region."""
-    coarse = math.ceil((size - 1) / step) + 1
-    offsets = np.linspace(0, size - 1, coarse)
-    x = (col0 + offsets + 0.5) * pixel_m
-    y = -(row0 + offsets + 0.5) * pixel_m
-    return np.meshgrid(x, y)
+GRID_PX = 32        # frame coordinates are exact on global lattice nodes every GRID_PX px, bilinear between
 
 
-def _render_region(manifest: Manifest, col0: int, row0: int, size: int, grid_step: int = 32):
-    """Mosaic the frames' recipe inputs on a square lattice region: (hh, hv, valid), earliest frame first."""
-    from .imagery import _interpolate_grid, scene_transform
+def _expand(coarse: np.ndarray, frac_rows: np.ndarray, frac_cols: np.ndarray) -> np.ndarray:
+    """Bilinear values of a node grid at fractional node coordinates (separable)."""
+    def weights(frac, n):
+        lower = np.clip(np.floor(frac).astype(np.int64), 0, n - 2) if n > 1 else np.zeros(len(frac), np.int64)
+        return lower, np.minimum(lower + 1, n - 1), frac - lower
+    lc, uc, wc = weights(frac_cols, coarse.shape[1])
+    lr, ur, wr = weights(frac_rows, coarse.shape[0])
+    coarse = coarse.astype(np.float32)               # frame pixel coordinates < 1e5: float32 keeps < 0.01 px
+    wc, wr = wc.astype(np.float32), wr.astype(np.float32)
+    horizontal = coarse[:, lc] * (1 - wc)[None, :] + coarse[:, uc] * wc[None, :]
+    return horizontal[lr] * (1 - wr)[:, None] + horizontal[ur] * wr[:, None]
+
+
+def _frame_pixels(transform, col0: int, row0: int, width: int, height: int, pixel_m: float):
+    """Frame (column, row) of every lattice pixel of a region, from exact transforms at global lattice nodes every
+    GRID_PX px; the nodes do not depend on the region, so any window gives the same coordinates."""
+    n_c0, n_r0 = (col0 // GRID_PX) * GRID_PX, (row0 // GRID_PX) * GRID_PX
+    node_cols = np.arange(n_c0, col0 + width + GRID_PX, GRID_PX)
+    node_rows = np.arange(n_r0, row0 + height + GRID_PX, GRID_PX)
+    x, y = np.meshgrid((node_cols + 0.5) * pixel_m, -(node_rows + 0.5) * pixel_m)
+    columns, rows = transform.analysis_to_pixels(x.ravel(), y.ravel())
+    fc = (np.arange(col0, col0 + width) - n_c0) / GRID_PX
+    fr = (np.arange(row0, row0 + height) - n_r0) / GRID_PX
+    shape = (len(node_rows), len(node_cols))
+    return _expand(columns.reshape(shape), fr, fc), _expand(rows.reshape(shape), fr, fc)
+
+
+def _render_region(manifest: Manifest, col0: int, row0: int, width: int, height: int | None = None):
+    """Mosaic the frames' recipe inputs on a lattice region: (hh, hv, valid), earliest frame first."""
+    from .imagery import scene_transform
+    height = width if height is None else height
     recipe = manifest.recipe
     lo_h, lo_v = recipe["hh_range_db"][0], recipe["hv_range_db"][0]
-    hh = np.full((size, size), lo_h, np.float32)
-    hv = np.full((size, size), lo_v, np.float32)
-    valid = np.zeros((size, size), bool)
+    hh = np.full((height, width), lo_h, np.float32)
+    hv = np.full((height, width), lo_v, np.float32)
+    valid = np.zeros((height, width), bool)
     px = manifest.pixel_m
-    x0, x1 = (col0 + 0.5) * px, (col0 + size - 0.5) * px
-    y1, y0 = -(row0 + 0.5) * px, -(row0 + size - 0.5) * px
-    xs, ys = _lattice_xy(col0, row0, size, px, grid_step)
+    x0, x1 = (col0 + 0.5) * px, (col0 + width - 0.5) * px
+    y1, y0 = -(row0 + 0.5) * px, -(row0 + height - 0.5) * px
     for path in manifest.frames:
         fx0, fy0, fx1, fy1 = _frame_bounds(path, manifest.epsg)
         if fx1 < x0 or fx0 > x1 or fy1 < y0 or fy0 > y1:
             continue
+        # only the part of the region inside the frame's footprint bounds (+1 px) is resampled
+        a0 = max(col0, math.floor(fx0 / px - 0.5) - 1); a1 = min(col0 + width, math.ceil(fx1 / px - 0.5) + 2)
+        b0 = max(row0, math.floor(-fy1 / px - 0.5) - 1); b1 = min(row0 + height, math.ceil(-fy0 / px - 0.5) + 2)
+        if a1 <= a0 or b1 <= b0:
+            continue
+        sub = (slice(b0 - row0, b1 - row0), slice(a0 - col0, a1 - col0))
         transform = scene_transform(path, manifest.epsg)
-        columns, rows = transform.analysis_to_pixels(xs.ravel(), ys.ravel())
-        coarse = xs.shape[0]
-        sx = _interpolate_grid(columns.reshape(coarse, coarse), size)
-        sy = _interpolate_grid(rows.reshape(coarse, coarse), size)
+        sx, sy = _frame_pixels(transform, a0, b0, a1 - a0, b1 - b0, px)
         finite = np.isfinite(sx) & np.isfinite(sy)
         inside = finite & (sx >= 0) & (sx <= transform.width - 1) & (sy >= 0) & (sy <= transform.height - 1)
         if not inside.any():
@@ -219,13 +242,13 @@ def _render_region(manifest: Manifest, col0: int, row0: int, size: int, grid_ste
         my = np.where(finite, sy - r0, -1).astype(np.float32)
         data = cv2.remap(frame.data[r0:r1, c0:c1], mx, my, cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT,
                          borderValue=0).astype(bool) & inside
-        fill = data & ~valid
+        fill = data & ~valid[sub]
         if not fill.any():
             continue
         for target, source in ((hh, frame.hh), (hv, frame.hv)):
             sampled = cv2.remap(source[r0:r1, c0:c1], mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            target[fill] = sampled[fill]
-        valid |= fill
+            np.copyto(target[sub], sampled, where=fill)
+        valid[sub] |= fill
     return hh, hv, valid
 
 
@@ -235,10 +258,10 @@ def fixmix(hh: np.ndarray, hv: np.ndarray, valid: np.ndarray, recipe: dict, crop
     (lo_h, hi_h), (lo_v, hi_v) = recipe["hh_range_db"], recipe["hv_range_db"]
     w = valid.astype(np.float32)
     sigma = recipe["sigma_px"]
-    den = np.maximum(ndi.gaussian_filter(w, sigma), 1e-6)
+    den = np.maximum(physical._gaussian(w, sigma), 1e-6)
 
     def smooth(x):
-        return ndi.gaussian_filter(np.where(valid, x, 0.0).astype(np.float32), sigma) / den
+        return physical._gaussian(np.where(valid, x, 0.0), sigma) / den
 
     a = np.clip((smooth(hh) - lo_h) / (hi_h - lo_h), 0, 1)
     b = np.clip((smooth(hv) - lo_v) / (hi_v - lo_v), 0, 1)
@@ -259,35 +282,40 @@ _BLOCK_CACHE_SIZE = int(os.environ.get("LIMOSAT_MOSAIC_BLOCKS", "192"))
 _GAUSS_MARGIN = 8
 
 
+def render_lattice_window(manifest: Manifest, col0: int, row0: int, width: int, height: int):
+    """uint8 image and validity of a lattice window whose origin and size are whole CLAHE tiles. Rendered with one
+    CLAHE tile (+ the Gaussian's reach) of context on every side, so the values do not depend on the window: a whole
+    pass rendered in large windows equals one rendered block by block."""
+    tile = manifest.recipe["clahe_tile_px"]
+    if col0 % tile or row0 % tile or width % tile or height % tile:
+        raise ValueError("lattice windows must be whole CLAHE tiles")
+    margin = tile + _GAUSS_MARGIN
+    hh, hv, valid = _render_region(manifest, col0 - margin, row0 - margin, width + 2 * margin, height + 2 * margin)
+    if valid.any():
+        image = fixmix(hh, hv, valid, manifest.recipe, crop=_GAUSS_MARGIN)[tile:-tile, tile:-tile]
+    else:
+        image = np.zeros((height, width), np.uint8)
+    valid = valid[margin:-margin, margin:-margin] & _extent_valid(manifest, col0, row0, width, height)
+    return np.where(valid, image, 0).astype(np.uint8), valid
+
+
 def _block(manifest: Manifest, bi: int, bj: int) -> tuple[np.ndarray, np.ndarray]:
     """Rendered uint8 image and validity of global lattice block (bi = column block, bj = row block)."""
     key = (manifest.path, bi, bj)
     if key in _BLOCKS:
         _BLOCKS.move_to_end(key)
         return _BLOCKS[key]
-    tile = manifest.recipe["clahe_tile_px"]
-    if BLOCK_PX % tile:
-        raise ValueError("BLOCK_PX must be a multiple of the CLAHE tile")
-    margin = tile + _GAUSS_MARGIN
-    size = BLOCK_PX + 2 * margin
-    col0, row0 = bi * BLOCK_PX - margin, bj * BLOCK_PX - margin
-    hh, hv, valid = _render_region(manifest, col0, row0, size)
-    if valid.any():
-        image = fixmix(hh, hv, valid, manifest.recipe, crop=_GAUSS_MARGIN)[tile:-tile, tile:-tile]
-    else:
-        image = np.zeros((BLOCK_PX, BLOCK_PX), np.uint8)
-    valid = valid[margin:-margin, margin:-margin] & _extent_valid(manifest, bi * BLOCK_PX, bj * BLOCK_PX, BLOCK_PX)
-    image = np.where(valid, image, 0).astype(np.uint8)
-    _BLOCKS[key] = (image, valid)
+    result = render_lattice_window(manifest, bi * BLOCK_PX, bj * BLOCK_PX, BLOCK_PX, BLOCK_PX)
+    _BLOCKS[key] = result
     while len(_BLOCKS) > _BLOCK_CACHE_SIZE:
         _BLOCKS.popitem(last=False)
-    return image, valid
+    return result
 
 
-def _extent_valid(manifest: Manifest, gcol0: int, grow0: int, size: int) -> np.ndarray:
+def _extent_valid(manifest: Manifest, gcol0: int, grow0: int, width: int, height: int | None = None) -> np.ndarray:
     """Pixels of a lattice region inside the manifest extent and its clip bounds (pixel centres)."""
-    cols = np.arange(gcol0, gcol0 + size)
-    rows = np.arange(grow0, grow0 + size)
+    cols = np.arange(gcol0, gcol0 + width)
+    rows = np.arange(grow0, grow0 + (width if height is None else height))
     ok_c = (cols >= manifest.col0) & (cols < manifest.col0 + manifest.width)
     ok_r = (rows >= manifest.row0) & (rows < manifest.row0 + manifest.height)
     if manifest.clip_bounds_m is not None:

@@ -83,10 +83,12 @@ def main():
                 current = {x["issue"] for x in scan_product(json.loads(Path(meta_rows[0]).read_text()), r["product_dir"])}
                 if r["issue"] not in current:
                     r["action"] = f"resolved {today}"
+    for key in [k for k, r in rows.items() if r["issue"] == "failed" and r["scene"] in scanned]:
+        del rows[key]
     for log in a.logs:
         for line in Path(log).read_text(errors="replace").splitlines():
             m = re.match(r"\d+/\d+ (\S+) failed: (.*?) \d+ s$", line)
-            if m:
+            if m and m.group(1) not in scanned:          # a later run made the product: not a standing failure
                 key = (m.group(1), "failed")
                 rows[key] = {"scene": m.group(1), "platform": m.group(1)[:3], "ipf": "", "issue": "failed",
                              "detail": m.group(2)[:200], "action": "rerun", "product_commit": "", "product_dir": "",

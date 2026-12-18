@@ -81,11 +81,23 @@ def decode_ia(code: np.ndarray) -> np.ndarray:
     return np.asarray(code).astype(np.float32) * np.float32(IA_STEP)
 
 
+def _gaussian(x: np.ndarray, sigma: float) -> np.ndarray:
+    """Gaussian filter (truncate 4, mirrored edges) in float32: OpenCV's separable filter where available (several
+    times faster), else scipy.ndimage.gaussian_filter with the same kernel and edges (differences ~1e-7 relative)."""
+    x = np.asarray(x, np.float32)
+    try:
+        import cv2
+    except ImportError:
+        from scipy import ndimage as ndi
+        return ndi.gaussian_filter(x, sigma)
+    radius = int(4.0 * sigma + 0.5)
+    return cv2.GaussianBlur(x, (2 * radius + 1, 2 * radius + 1), sigma, sigmaY=sigma, borderType=cv2.BORDER_REFLECT)
+
+
 def _smooth_valid(x: np.ndarray, valid: np.ndarray, sigma: float) -> np.ndarray:
     """Gaussian smoothing normalised by the valid pixels, so no-data does not leak into the frame edge."""
-    from scipy import ndimage as ndi
-    w = ndi.gaussian_filter(valid.astype(np.float32), sigma)
-    v = ndi.gaussian_filter(np.where(valid, x, 0).astype(np.float32), sigma)
+    w = _gaussian(valid.astype(np.float32), sigma)
+    v = _gaussian(np.where(valid, x, 0), sigma)
     with np.errstate(invalid="ignore", divide="ignore"):
         return np.where(w > 1e-3, v / w, np.nan).astype(np.float32)
 

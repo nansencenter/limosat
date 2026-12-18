@@ -1,5 +1,6 @@
 """Physical frame product: encoding, HV denoising policy and read-time noise removal."""
 import importlib.util
+import json
 from pathlib import Path
 
 import numpy as np
@@ -179,3 +180,62 @@ def test_mosaic_passes_from_products(tmp_path):
     outside = _cached_target_validity(str(pass_b.path), 3413, 2)(np.array([[108_000.0, -515_000.0],
                                                                          [300_000.0, -515_000.0]]))
     assert list(outside) == [True, False]
+
+
+def test_rendered_pass_image_matches_read_time_rendering(tmp_path):
+    from types import SimpleNamespace
+
+    from limosat.catalog import load_catalogue
+    from limosat.imagery import north_up_patch
+    from limosat.passes import mosaic_catalogue
+
+    first = tmp_path / "S1B_EW_GRDM_1SDH_20180204T200538_20180204T200638_009478_0110C4_AAAA.tif"
+    second = tmp_path / "S1B_EW_GRDM_1SDH_20180204T200638_20180204T200738_009478_0110C4_BBBB.tif"
+    _product(first, 100_000.0, -500_000.0)
+    _product(second, 100_000.0, -500_000.0 - 190 * 80.0)
+    config = SimpleNamespace(analysis_epsg=3413, matcher=SimpleNamespace(pixel_size_m=80.0))
+    mosaic_catalogue(config, [first, second], tmp_path / "m", tmp_path / "virtual.json")
+    mosaic_catalogue(config, [first, second], tmp_path / "r", tmp_path / "rendered.json", render_workers=1)
+    virtual = load_catalogue(tmp_path / "virtual.json").records[0]
+    rendered = load_catalogue(tmp_path / "rendered.json").records[0]
+    assert rendered.path.suffix == ".tiff" and rendered.frame_times == virtual.frame_times
+    for centre in ((108_000.0, -515_000.0), (104_000.0, -503_000.0)):           # seam, frame corner
+        a, va = north_up_patch(virtual.path, centre, 96, 80.0)
+        b, vb = north_up_patch(rendered.path, centre, 96, 80.0)
+        assert np.array_equal(va, vb)
+        assert np.abs(a.astype(int) - b.astype(int))[va].max() <= 1     # two sampling paths, same lattice values
+    # the stored lattice pixels equal the read-time blocks (frame inputs are identical for any window, global
+    # transform nodes; OpenCV's float filters may round a value at a uint8 step differently: a few pixels by 1)
+    import rasterio
+    with rasterio.open(rendered.path) as d:
+        stored, flag = d.read(1), d.read(2) == 0
+        col0 = round(d.transform.c / 80.0 - 0.5); row0 = round(-d.transform.f / 80.0 - 0.5)
+    image, valid = mosaic.render_window(mosaic.load_manifest(str(virtual.path)), col0, row0, stored.shape[1],
+                                        stored.shape[0])
+    assert np.array_equal(valid, flag)
+    diff = np.abs(image.astype(int) - stored.astype(int))
+    assert diff.max() <= 1 and (diff > 0).sum() <= 1e-3 * valid.sum()
+
+
+def test_render_cache_is_reused_across_runs_and_product_moves(tmp_path):
+    import shutil
+    from types import SimpleNamespace
+
+    from limosat.passes import mosaic_catalogue
+
+    first = tmp_path / "a" / "S1B_EW_GRDM_1SDH_20180204T200538_20180204T200638_009478_0110C4_AAAA.tif"
+    second = tmp_path / "a" / "S1B_EW_GRDM_1SDH_20180204T200638_20180204T200738_009478_0110C4_BBBB.tif"
+    first.parent.mkdir()
+    _product(first, 100_000.0, -500_000.0)
+    _product(second, 100_000.0, -500_000.0 - 190 * 80.0)
+    config = SimpleNamespace(analysis_epsg=3413, matcher=SimpleNamespace(pixel_size_m=80.0))
+    cache = tmp_path / "cache"
+    one = mosaic_catalogue(config, [first, second], tmp_path / "m1", tmp_path / "c1.json", render_workers=1,
+                           render_cache=cache)
+    shutil.copytree(tmp_path / "a", tmp_path / "b")                      # the same products elsewhere
+    moved = sorted((tmp_path / "b").glob("*.tif"))
+    two = mosaic_catalogue(config, moved, tmp_path / "m2", tmp_path / "c2.json", render_workers=1, render_cache=cache)
+    assert (one["rendered"], two["rendered"]) == (1, 0)
+    paths = [json.loads((tmp_path / f"c{k}.json").read_text())["features"][0]["properties"]["filepath"]
+             for k in (1, 2)]
+    assert paths[0] == paths[1] and Path(paths[0]).parent == cache

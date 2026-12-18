@@ -24,7 +24,7 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from shapely.geometry import mapping
+from shapely.geometry import box, mapping, shape
 from shapely.ops import unary_union
 
 from .catalog import ImageRecord, load_catalogue
@@ -177,14 +177,89 @@ def product_records(product_paths: list[str | Path]) -> list[ImageRecord]:
     return records
 
 
+RENDER_WINDOW_PX = 3840     # render windows: 6 x 6 matcher blocks; context margins cost ~18 % instead of ~130 %
+
+
+def render_key(manifest_path: str | Path) -> str:
+    """Identity of a rendered pass: SHA256 of the manifest without the product paths (pass id, frame identities and
+    start times, recipe, lattice), so the same pass rendered from moved products, or by another run, is reused."""
+    import hashlib
+
+    document = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    document["frames"] = [{k: v for k, v in f.items() if k != "path"} for f in document["frames"]]
+    return hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
+
+
+def render_mosaic(manifest_path: str | Path, footprints: list, destination: str | Path) -> float:
+    """Write a pass mosaic as a stored pass image (the ``stitch_pass`` format: band 1 the fixmix image, band 2 0
+    valid / 255 invalid, analysis CRS, lattice-aligned). Rendered in large lattice windows with every frame of the
+    pass prepared (denoised, IA-corrected) once; windows away from the frame footprints are written invalid without
+    rendering. The values are those the matcher would render at read time. Returns the valid share."""
+    import rasterio
+    from rasterio.windows import Window
+
+    m = mosaic.load_manifest(str(manifest_path))
+    union = unary_union(footprints)
+    # image extent: the matcher blocks touching a footprint (as read-time rendering covers them)
+    block = mosaic.BLOCK_PX
+    minx, miny, maxx, maxy = union.bounds
+    bstep = block * m.pixel_m
+    col0, row0 = math.floor(minx / bstep) * block, math.floor(-maxy / bstep) * block
+    width = (math.floor(maxx / bstep) + 1) * block - col0
+    height = (math.floor(-miny / bstep) + 1) * block - row0
+    size = RENDER_WINDOW_PX
+    step = size * m.pixel_m
+    transform = rasterio.transform.Affine(m.pixel_m, 0.0, (col0 + 0.5) * m.pixel_m, 0.0, -m.pixel_m,
+                                          -(row0 + 0.5) * m.pixel_m)
+    previous = mosaic._FRAME_CACHE_SIZE
+    mosaic._FRAME_CACHE_SIZE = max(previous, len(m.frames))          # each frame prepared once per pass
+    temporary = f"{destination}.{os.getpid()}.tmp"
+    valid_pixels = 0
+    try:
+        with rasterio.open(temporary, "w", driver="GTiff", width=width, height=height, count=2, dtype="uint8",
+                           crs=f"EPSG:{m.epsg}", transform=transform, tiled=True, blockxsize=512, blockysize=512,
+                           compress="zstd", zstd_level=9, predictor=2, BIGTIFF="IF_SAFER") as dataset:
+            for wj in range(math.floor(row0 / size), math.floor((row0 + height - 1) / size) + 1):
+                for wi in range(math.floor(col0 / size), math.floor((col0 + width - 1) / size) + 1):
+                    if union.intersects(box(wi * step, -(wj + 1) * step, (wi + 1) * step, -wj * step)):
+                        image, valid = mosaic.render_lattice_window(m, wi * size, wj * size, size, size)
+                    else:
+                        image, valid = np.zeros((size, size), np.uint8), np.zeros((size, size), bool)
+                    c0, r0 = max(wi * size, col0), max(wj * size, row0)          # the part inside the extent
+                    c1, r1 = min((wi + 1) * size, col0 + width), min((wj + 1) * size, row0 + height)
+                    cut = (slice(r0 - wj * size, r1 - wj * size), slice(c0 - wi * size, c1 - wi * size))
+                    window = Window(c0 - col0, r0 - row0, c1 - c0, r1 - r0)
+                    dataset.write(image[cut], 1, window=window)
+                    dataset.write(np.where(valid[cut], 0, 255).astype(np.uint8), 2, window=window)
+                    valid_pixels += int(valid[cut].sum())
+        os.replace(temporary, destination)
+    finally:
+        mosaic._FRAME_CACHE_SIZE = previous
+        mosaic._FRAMES.clear()
+        if os.path.exists(temporary):
+            os.remove(temporary)
+    return valid_pixels / float(width * height)
+
+
+def _render(arguments):
+    return render_mosaic(*arguments)
+
+
 def mosaic_catalogue(config, product_paths: list[str | Path], manifest_directory: str | Path,
-                     pass_catalogue: str | Path, recipe: dict | None = None) -> dict:
+                     pass_catalogue: str | Path, recipe: dict | None = None, render_workers: int = 0,
+                     render_cache: str | Path | None = None) -> dict:
     """One mosaic manifest per acquisition pass of physical products, and the pass catalogue (GeoJSON, analysis CRS).
 
     The manifest extent is the bounding box of the pass footprints on the global lattice of the matcher pixel size.
     Each frame is identified by the SHA256 of its metadata sidecar (``<product>.json``), which holds the raw input's
     SHA256 and every code and calibration version that made the product, so the manifest (whose SHA256 enters the
-    pair fingerprint) changes whenever a product does, without hashing the rasters."""
+    pair fingerprint) changes whenever a product does, without hashing the rasters.
+
+    ``render_workers`` > 0 also renders every mosaic once into a stored pass image beside its manifest and points the
+    catalogue at the images: matching then reads stored images (as with stitched passes) instead of rendering
+    blocks in every pair process. With ``render_cache`` the images go to that directory as
+    ``<pass id>-<render key>.tiff`` (``render_key``: products and recipe, not paths) and one already there is used
+    as it is, so runs sharing passes render them once and share their pair products' image checksums."""
     import hashlib
 
     epsg, pixel_m = config.analysis_epsg, config.matcher.pixel_size_m
@@ -205,5 +280,21 @@ def mosaic_catalogue(config, product_paths: list[str | Path], manifest_directory
         mosaic.write_manifest(path, identifier, frames, recipe or {}, col0, row0, col1 - col0, row1 - row0,
                               pixel_m=pixel_m, epsg=epsg)
         features.append(_pass_feature(identifier, path, group, footprints))
+    rendered = 0
+    if render_workers:
+        jobs = []
+        for feature in features:
+            manifest = feature["properties"]["filepath"]
+            if render_cache:
+                Path(render_cache).mkdir(parents=True, exist_ok=True)
+                image = Path(render_cache) / f"{feature['id']}-{render_key(manifest)[:16]}.tiff"
+            else:
+                image = Path(manifest.replace(mosaic.SUFFIX, ".tiff"))
+            feature["properties"]["filepath"] = str(image)
+            if not image.is_file():
+                jobs.append((manifest, [shape(f["footprint"]) for f in feature["properties"]["frames"]], str(image)))
+        with ProcessPoolExecutor(render_workers) as executor:
+            rendered = sum(1 for _share in executor.map(_render, jobs))
     _write_pass_catalogue(features, epsg, pass_catalogue)
-    return {"frames": len(records), "passes": len(features), "pass_catalogue": str(pass_catalogue)}
+    return {"frames": len(records), "passes": len(features), "rendered": rendered,
+            "pass_catalogue": str(pass_catalogue)}
