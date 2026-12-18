@@ -218,7 +218,7 @@ def render_mosaic(manifest_path: str | Path, footprints: list, destination: str 
     try:
         with rasterio.open(temporary, "w", driver="GTiff", width=width, height=height, count=2, dtype="uint8",
                            crs=f"EPSG:{m.epsg}", transform=transform, tiled=True, blockxsize=512, blockysize=512,
-                           compress="zstd", zstd_level=1, BIGTIFF="IF_SAFER") as dataset:
+                           compress="zstd", zstd_level=9, predictor=2, BIGTIFF="IF_SAFER") as dataset:
             for wj in range(math.floor(row0 / size), math.floor((row0 + height - 1) / size) + 1):
                 for wi in range(math.floor(col0 / size), math.floor((col0 + width - 1) / size) + 1):
                     if union.intersects(box(wi * step, -(wj + 1) * step, (wi + 1) * step, -wj * step)):
